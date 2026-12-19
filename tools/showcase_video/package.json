@@ -1,0 +1,26 @@
+{
+  "name": "pokemon-battler-showcase-video",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "capture": "node capture_showdown.mjs",
+    "studio": "remotion studio src/index.ts",
+    "render:landscape": "remotion render src/index.ts ShowcaseLandscape ../../outputs/showcase_video/sample_landscape_1080p.mp4 --concurrency=4",
+    "render:vertical": "remotion render src/index.ts ShowcaseVertical ../../outputs/showcase_video/sample_vertical_1080p.mp4 --concurrency=4",
+    "still": "remotion still src/index.ts ShowcaseLandscape"
+  },
+  "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
+    "@remotion/cli": "^4.0.280",
+    "playwright-core": "^1.51.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.280"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "typescript": "^5.7.2"
+  }
+}

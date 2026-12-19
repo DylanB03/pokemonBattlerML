@@ -21,3 +21,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+tools/showcase_video/node_modules/
+tools/showcase_video/public/media/
+tools/showcase_video/public/data/
