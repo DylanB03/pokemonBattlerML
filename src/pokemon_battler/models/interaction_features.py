@@ -10,6 +10,7 @@ from pokemon_battler.core.mechanics import (
     _clamp,
     _generation,
     _hazard_entry,
+    _move_data,
     _normalized_id,
     _number,
     _status_name,
@@ -295,28 +296,54 @@ def _matchup_features(
 ) -> dict[str, float]:
     opposing_moves = sorted_moves(opposing)
     multipliers: list[float] = []
-    for move in opposing_moves:
-        move_type = str(move.get("move_type") or "")
+    for row_move in opposing_moves:
+        move = _move_data(str(row_move.get("name") or ""), generation)
+        category = _normalized_id(
+            getattr(getattr(move, "category", None), "name", row_move.get("category"))
+        )
+        base_power = _number(
+            move.base_power if move is not None else row_move.get("base_power")
+        )
+        if category not in {"physical", "special"} or base_power <= 0:
+            continue
+        move_type = _normalized_id(
+            move.type.name if move is not None else row_move.get("move_type")
+        )
+        flags = set(move.flags) if move is not None else set()
         multiplier, _ = _type_multiplier(
             move_type,
             pokemon,
             generation,
+            move_flags=flags,
             attacker_ability=str(opposing.get("ability") or ""),
         )
         multipliers.append(multiplier)
 
     offensive: list[float] = []
     pressure: list[float] = []
-    for move in sorted_moves(pokemon):
+    for row_move in sorted_moves(pokemon):
+        move = _move_data(str(row_move.get("name") or ""), generation)
+        category = _normalized_id(
+            getattr(getattr(move, "category", None), "name", row_move.get("category"))
+        )
+        base_power = _number(
+            move.base_power if move is not None else row_move.get("base_power")
+        )
+        if category not in {"physical", "special"} or base_power <= 0:
+            continue
+        move_type = _normalized_id(
+            move.type.name if move is not None else row_move.get("move_type")
+        )
+        flags = set(move.flags) if move is not None else set()
         multiplier, _ = _type_multiplier(
-            str(move.get("move_type") or ""),
+            move_type,
             opposing,
             generation,
+            move_flags=flags,
             attacker_ability=str(pokemon.get("ability") or ""),
         )
         offensive.append(multiplier)
-        power = max(_number(move.get("base_power")), 0.0)
-        pressure.append(_clamp(power / 200.0) * _clamp(multiplier / 4.0))
+        pressure.append(_clamp(base_power / 200.0) * _clamp(multiplier / 4.0))
     count = len(multipliers)
     return {
         "known_defensive_worst": _clamp(max(multipliers, default=1.0) / 4.0),

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 METAMON_SELFPLAY_REPO = "jakegrigsby/metamon-parsed-pile"
+METAMON_HUMAN_REPLAYS_REPO = "jakegrigsby/metamon-parsed-replays"
 METAMON_TEAMS_REPO = "jakegrigsby/metamon-teams"
 DEFAULT_SELFPLAY_SUBSETS = ("pac-base", "pac-exploratory")
 DEFAULT_TEAM_SETS = ("gl_05_26", "hl_05_26")
@@ -41,6 +42,91 @@ def _download_file(*, repo_id: str, filename: str, root: Path, revision: str) ->
         repo_type="dataset",
     )
     return Path(downloaded)
+
+
+def _is_entry_not_found(exc: Exception) -> bool:
+    if isinstance(exc, FileNotFoundError):
+        return True
+    try:
+        from huggingface_hub.errors import EntryNotFoundError
+    except ImportError:
+        return False
+    return isinstance(exc, EntryNotFoundError)
+
+
+def _list_repo_files(*, repo_id: str, revision: str) -> list[str]:
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise RuntimeError(
+            "Downloading Metamon data requires huggingface-hub. Reinstall the project "
+            "dependencies before running this command."
+        ) from exc
+    return list(
+        HfApi().list_repo_files(
+            repo_id=repo_id,
+            repo_type="dataset",
+            revision=revision,
+        )
+    )
+
+
+def download_human_replays(
+    root: Path,
+    *,
+    battle_format: str = "gen9ou",
+    revision: str = "main",
+) -> Path:
+    replays_dir = root / "human-replays"
+    candidate_filenames = (
+        f"{battle_format}.tar.gz",
+        f"{battle_format}.tar.lz4",
+        f"{battle_format}.tar",
+    )
+    for filename in candidate_filenames:
+        existing = replays_dir / filename
+        if existing.is_file():
+            return existing
+    if replays_dir.is_dir():
+        for filename in candidate_filenames:
+            matches = sorted(
+                path for path in replays_dir.rglob(filename) if path.is_file()
+            )
+            if matches:
+                return matches[0]
+
+    replays_dir.mkdir(parents=True, exist_ok=True)
+    last_not_found: Exception | None = None
+    for filename in candidate_filenames:
+        try:
+            return _download_file(
+                repo_id=METAMON_HUMAN_REPLAYS_REPO,
+                filename=filename,
+                root=replays_dir,
+                revision=revision,
+            )
+        except Exception as exc:
+            if _is_entry_not_found(exc):
+                last_not_found = exc
+                continue
+            raise
+
+    files = _list_repo_files(repo_id=METAMON_HUMAN_REPLAYS_REPO, revision=revision)
+    preferred_suffixes = (".tar.lz4", ".tar.gz", ".tgz", ".tar")
+    for suffix in preferred_suffixes:
+        target_name = f"{battle_format}{suffix}"
+        for remote_path in files:
+            if Path(remote_path).name == target_name:
+                return _download_file(
+                    repo_id=METAMON_HUMAN_REPLAYS_REPO,
+                    filename=remote_path,
+                    root=replays_dir,
+                    revision=revision,
+                )
+    raise FileNotFoundError(
+        f"No replay archive found for format {battle_format!r} in "
+        f"{METAMON_HUMAN_REPLAYS_REPO}@{revision}"
+    ) from last_not_found
 
 
 def download_selfplay(

@@ -588,6 +588,10 @@ def _correct_damage(
             else "special"
         )
     power = _number(getattr(move, "base_power", row_move.get("base_power")))
+    player_remaining = _number(
+        state.get("player_remaining"),
+        len(state.get("available_switches") or []) + 1,
+    )
     power, variable = _variable_power(
         move_id,
         power,
@@ -596,7 +600,7 @@ def _correct_damage(
         actor_speed,
         opponent_speed,
         generation,
-        _number(state.get("player_remaining"), len(state.get("available_switches") or []) + 1),
+        player_remaining,
     )
     values["variable_base_power"] = float(variable)
     values["base_power_fraction"] = _clamp(power / 200.0)
@@ -659,6 +663,10 @@ def _correct_damage(
         ability_modifier *= 1.5
     if ability == "sheerforce" and getattr(move, "secondary", None):
         ability_modifier *= 1.3
+    if ability == "supremeoverlord":
+        fainted = max(0, min(5, 6 - int(round(player_remaining))))
+        if fainted > 0:
+            ability_modifier *= 1.0 + 0.1 * fainted
     values["damage_accounts_for_ability"] = float(ability_modifier != 1.0)
 
     stab = _correct_stab(move_type, active, terastallize)

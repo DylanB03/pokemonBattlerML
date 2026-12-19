@@ -251,6 +251,9 @@ def _type_multiplier(
     attacker_ability: str = "",
 ) -> tuple[float, bool]:
     normalized_type = _normalized_id(move_type)
+    item = _normalized_id(defender.get("item"))
+    if item == "airballoon" and normalized_type == "ground":
+        return 0.0, False
     value = _type_multiplier_cached(normalized_type, _types(defender), generation)
     ability = _normalized_id(defender.get("ability"))
     bypasses_ability = _normalized_id(attacker_ability) in _ABILITY_BYPASS
@@ -338,7 +341,7 @@ def _hazard_entry(
         return 0.0, 0.0, 0.0
 
     types = set(_types(pokemon))
-    grounded = "flying" not in types and ability != "levitate"
+    grounded = "flying" not in types and ability != "levitate" and item != "airballoon"
     damage = 0.0
     normalized_conditions = _normalized_id(conditions)
     if "stealthrock" in normalized_conditions:
@@ -615,6 +618,14 @@ def _switch_features(
     offensive_pressure: list[float] = []
     for row_move in sorted_moves(pokemon):
         move = _move_data(str(row_move.get("name", "")), generation)
+        category = (
+            move.category.name.lower()
+            if move is not None
+            else _normalized_id(row_move.get("category", "status"))
+        )
+        power = _number(move.base_power if move is not None else row_move.get("base_power"))
+        if category not in {"physical", "special"} or power <= 0:
+            continue
         move_type = (
             move.type.name.lower()
             if move is not None
@@ -629,7 +640,6 @@ def _switch_features(
             attacker_ability=str(pokemon.get("ability", "")),
         )
         offensive_effectiveness.append(multiplier)
-        power = _number(move.base_power if move is not None else row_move.get("base_power"))
         stab = 1.5 if _normalized_id(move_type) in _types(pokemon) else 1.0
         offensive_pressure.append(power * stab * multiplier / 400.0)
     if offensive_effectiveness:
@@ -641,6 +651,14 @@ def _switch_features(
     defensive: list[float] = []
     for row_move in sorted_moves(opponent):
         move = _move_data(str(row_move.get("name", "")), generation)
+        category = (
+            move.category.name.lower()
+            if move is not None
+            else _normalized_id(row_move.get("category", "status"))
+        )
+        power = _number(move.base_power if move is not None else row_move.get("base_power"))
+        if category not in {"physical", "special"} or power <= 0:
+            continue
         move_type = (
             move.type.name.lower()
             if move is not None

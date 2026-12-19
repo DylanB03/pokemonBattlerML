@@ -141,6 +141,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override the checkpoint's structured-sidecar log-probability weight.",
     )
     parser.add_argument(
+        "--structured-only",
+        action="store_true",
+        help="Run only the structured policy head without loading Qwen weights or tokenizer.",
+    )
+    parser.add_argument(
         "--load-preview-head",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -173,11 +178,173 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def load_policy_runtime(args: argparse.Namespace) -> InteractionPolicyRuntime:
+    return InteractionPolicyRuntime(
+        args.checkpoint,
+        model_name=getattr(args, "model", None),
+        max_length=getattr(args, "max_length", None),
+        prompt_format=getattr(args, "prompt_format", None),
+        dtype=getattr(args, "dtype", None),
+        load_in_4bit=getattr(args, "load_in_4bit", None),
+        local_files_only=getattr(args, "local_files_only", None),
+        attn_implementation=getattr(args, "attn_implementation", None),
+        action_value_weight=getattr(args, "action_value_weight", None),
+        structured_blend_weight=getattr(args, "structured_blend_weight", None),
+        structured_only=bool(getattr(args, "structured_only", False)),
+        load_preview_head=getattr(args, "load_preview_head", True),
+    )
+
+
+def summarize_decision_trace(trace_path: Path) -> dict[str, Any] | None:
+    """Compute latency, action-family mix, Tera usage, and live Tera observation stats."""
+    if not trace_path.is_file():
+        return None
+    latencies: list[float] = []
+    all_counts = {"move": 0, "switch": 0, "tera": 0}
+    non_forced_counts = {"move": 0, "switch": 0, "tera": 0}
+    decisions = 0
+    fallbacks = 0
+    tera_legal_decisions = 0
+    battles_seen: set[str] = set()
+    battles_with_tera: set[str] = set()
+    player_active_tera_obs = 0
+    opponent_active_tera_obs = 0
+    player_roster_tera_obs = 0
+    opponent_roster_tera_obs = 0
+    any_tera_obs = 0
+    observation_count = 0
+
+    with trace_path.open(encoding="utf-8") as stream:
+        for line in stream:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            record = json.loads(stripped)
+            if record.get("event") != "decision":
+                continue
+            decisions += 1
+            battle_id = str(record.get("battle_id") or "")
+            if battle_id:
+                battles_seen.add(battle_id)
+            fallback_reason = record.get("fallback_reason")
+            if fallback_reason is not None:
+                fallbacks += 1
+            observation = record.get("observation")
+            state: dict[str, Any] = {}
+            legal_ids: list[int] = []
+            if isinstance(observation, dict):
+                observation_count += 1
+                state = observation.get("state") or {}
+                legal_ids = [
+                    int(value) for value in (observation.get("legal_action_ids") or [])
+                ]
+                player_active_tera = bool(
+                    (state.get("player_active_pokemon") or {}).get("terastallized")
+                )
+                opponent_active_tera = bool(
+                    (state.get("opponent_active_pokemon") or {}).get("terastallized")
+                )
+                player_roster_tera = any(
+                    bool(pokemon.get("terastallized"))
+                    for pokemon in (observation.get("player_roster") or [])
+                    if isinstance(pokemon, dict)
+                )
+                opponent_roster_tera = any(
+                    bool(pokemon.get("terastallized"))
+                    for pokemon in (observation.get("opponent_roster") or [])
+                    if isinstance(pokemon, dict)
+                )
+                if player_active_tera:
+                    player_active_tera_obs += 1
+                if opponent_active_tera:
+                    opponent_active_tera_obs += 1
+                if player_roster_tera:
+                    player_roster_tera_obs += 1
+                if opponent_roster_tera:
+                    opponent_roster_tera_obs += 1
+                if (
+                    player_active_tera
+                    or opponent_active_tera
+                    or player_roster_tera
+                    or opponent_roster_tera
+                ):
+                    any_tera_obs += 1
+            prediction = record.get("prediction")
+            if fallback_reason is None and isinstance(prediction, dict):
+                latency = prediction.get("latency_seconds")
+                if isinstance(latency, (int, float)):
+                    latencies.append(float(latency))
+                raw_action_id = prediction.get("action_id")
+                if isinstance(raw_action_id, int):
+                    family = (
+                        "move"
+                        if raw_action_id < 4
+                        else "switch"
+                        if raw_action_id < 9
+                        else "tera"
+                    )
+                    all_counts[family] += 1
+                    if any(action >= 9 for action in legal_ids):
+                        tera_legal_decisions += 1
+                    if family == "tera" and battle_id:
+                        battles_with_tera.add(battle_id)
+                    is_non_forced = not bool(state.get("forced_switch")) and (
+                        len(legal_ids) > 1
+                    )
+                    if is_non_forced:
+                        non_forced_counts[family] += 1
+
+    def _family_summary(counts: dict[str, int]) -> dict[str, Any]:
+        total = sum(counts.values())
+        return {
+            "decisions": total,
+            "move_count": counts["move"],
+            "move_rate": counts["move"] / total if total else 0.0,
+            "switch_count": counts["switch"],
+            "switch_rate": counts["switch"] / total if total else 0.0,
+            "tera_count": counts["tera"],
+            "tera_rate": counts["tera"] / total if total else 0.0,
+        }
+
+    return {
+        "decisions": decisions,
+        "fallbacks": fallbacks,
+        "fallback_rate": fallbacks / decisions if decisions else 0.0,
+        "inference_latency_seconds": _latency_summary(latencies),
+        "action_family_mix": {
+            "all": _family_summary(all_counts),
+            "non_forced": _family_summary(non_forced_counts),
+        },
+        "tera_usage": {
+            "tera_decisions": all_counts["tera"],
+            "tera_legal_decisions": tera_legal_decisions,
+            "tera_rate_when_legal": (
+                all_counts["tera"] / tera_legal_decisions if tera_legal_decisions else 0.0
+            ),
+            "battles_seen": len(battles_seen),
+            "battles_with_tera_used": len(battles_with_tera),
+            "tera_used_battle_rate": (
+                len(battles_with_tera) / len(battles_seen) if battles_seen else 0.0
+            ),
+        },
+        "terastallized_observations": {
+            "observations": observation_count,
+            "player_active_terastallized": player_active_tera_obs,
+            "opponent_active_terastallized": opponent_active_tera_obs,
+            "player_roster_terastallized": player_roster_tera_obs,
+            "opponent_roster_terastallized": opponent_roster_tera_obs,
+            "any_terastallized": any_tera_obs,
+        },
+    }
+
+
 async def _run_battles(
     args: argparse.Namespace,
     output_dir: Path,
     *,
     external_opponent: ExternalOpponentProcess | Sequence[ExternalOpponentProcess] | None = None,
+    runtime: InteractionPolicyRuntime | None = None,
+    trace_writer: DecisionTraceWriter | None = None,
 ) -> dict[str, Any]:
     external_opponents = (
         []
@@ -188,30 +355,23 @@ async def _run_battles(
     )
     team = _read_team(args.team_file)
     opponent_team = _read_team(args.opponent_team_file or args.team_file)
-    runtime = InteractionPolicyRuntime(
-        args.checkpoint,
-        model_name=args.model,
-        max_length=args.max_length,
-        prompt_format=args.prompt_format,
-        dtype=args.dtype,
-        load_in_4bit=args.load_in_4bit,
-        local_files_only=args.local_files_only,
-        attn_implementation=args.attn_implementation,
-        action_value_weight=getattr(args, "action_value_weight", None),
-        structured_blend_weight=getattr(args, "structured_blend_weight", None),
-        load_preview_head=getattr(args, "load_preview_head", True),
-    )
+    runtime = runtime if runtime is not None else load_policy_runtime(args)
     server_configuration = ServerConfiguration(
         f"ws://localhost:{args.server_port}/showdown/websocket",
         LocalhostServerConfiguration.authentication_url,
     )
-    trace_writer = DecisionTraceWriter(output_dir / "decisions.jsonl")
+    trace_writer = (
+        trace_writer
+        if trace_writer is not None
+        else DecisionTraceWriter(output_dir / "decisions.jsonl")
+    )
+    team_preview_policy = getattr(args, "team_preview_policy", "learned")
     player = InteractionPlayer(
         runtime,
         account_configuration=AccountConfiguration(PLAYER_USERNAME, None),
         trace_writer=trace_writer,
         fail_fast=args.fail_fast,
-        team_preview_policy=getattr(args, "team_preview_policy", "learned"),
+        team_preview_policy=team_preview_policy,
         battle_format=args.battle_format,
         max_concurrent_battles=max(len(external_opponents), 1),
         save_replays=str(output_dir / "replays"),
@@ -287,6 +447,7 @@ async def _run_battles(
                     "turns": battle.turn,
                     "opponent": opponent_name,
                     "opponent_game_index": game_index,
+                    "scheduled_player_team_file": str(args.team_file),
                     "scheduled_enemy_team_file": (
                         str(schedule[game_index]) if game_index < len(schedule) else None
                     ),
@@ -298,7 +459,11 @@ async def _run_battles(
             "checkpoint": str(args.checkpoint),
             "model": runtime.model_name,
             "policy_architecture": (
-                "trajectory"
+                "battle-sequence"
+                if getattr(runtime, "sequence_model", None) is not None
+                else "structured-only"
+                if runtime.structured_only
+                else "trajectory"
                 if runtime.trajectory_head is not None
                 else "residual"
                 if runtime.residual_head is not None
@@ -306,6 +471,7 @@ async def _run_battles(
                 if runtime.structured_head is not None and runtime.structured_blend_weight
                 else "interaction"
             ),
+            "structured_only": bool(runtime.structured_only),
             "structured_blend_weight": runtime.structured_blend_weight,
             "battle_format": args.battle_format,
             "opponent": args.opponent,
@@ -335,7 +501,13 @@ async def _run_battles(
             ),
             "inference_latency_seconds": _latency_summary(player.inference_latencies),
             "lead_policy": (
-                "learned-team-preview-head"
+                "random-team-preview"
+                if team_preview_policy == "random"
+                else "submitted-team-order-slot-1"
+                if team_preview_policy == "first"
+                else "learned-sequence-preview"
+                if getattr(runtime, "sequence_model", None) is not None
+                else "learned-team-preview-head"
                 if runtime.preview_head is not None
                 else "submitted-team-order-slot-1-fallback"
             ),
@@ -424,6 +596,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                         external_opponent=external_opponent,
                     )
                 )
+    decision_metrics = summarize_decision_trace(output_dir / "decisions.jsonl")
+    if decision_metrics is not None:
+        summary["decision_metrics"] = decision_metrics
     summary_path = output_dir / "summary.json"
     summary_path.write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n",

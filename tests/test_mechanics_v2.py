@@ -17,7 +17,7 @@ from pokemon_battler.core.mechanics_v2 import (
 from pokemon_battler.data.mechanics_cache import build_feature_cache, cache_is_current
 from pokemon_battler.core.prompting import render_prompt
 from pokemon_battler.data.training_data import JsonlOffsetDataset, MechanicsCacheDataset
-from tests.helpers import move, state
+from tests.helpers import move, pokemon, state
 
 
 def feature(matrix: list[list[float]], action_id: int, name: str) -> float:
@@ -96,6 +96,63 @@ class MechanicsV2Tests(unittest.TestCase):
         self.assertEqual(feature(features, 0, "opponent_side_light_screen"), 1.0)
         self.assertEqual(feature(features, 0, "stab_scaled"), 0.75)
         self.assertEqual(feature(features, 9, "stab_scaled"), 0.75)
+
+    def test_supreme_overlord_scales_damage_with_fainted_allies(self) -> None:
+        def damage_for_remaining(remaining: int) -> tuple[float, float]:
+            battle_state = state(can_tera=False)
+            battle_state["player_remaining"] = remaining
+            kingambit = pokemon("kingambit", [move("kowtowcleave", "dark")])
+            kingambit["types"] = "dark steel"
+            kingambit["ability"] = "supremeoverlord"
+            kingambit["base_atk"] = 135
+            kingambit["item"] = "leftovers"
+            tank = pokemon("dondozo")
+            tank["types"] = "water notype"
+            tank["base_hp"] = 200
+            tank["base_def"] = 150
+            tank["hp_pct"] = 1.0
+            battle_state["player_active_pokemon"] = kingambit
+            battle_state["opponent_active_pokemon"] = tank
+            matrix = candidate_feature_matrix(battle_state)
+            return (
+                feature(matrix, 0, "damage_max_target_hp"),
+                feature(matrix, 0, "damage_accounts_for_ability"),
+            )
+
+        dmg_0, flag_0 = damage_for_remaining(6)
+        dmg_2, flag_2 = damage_for_remaining(4)
+        dmg_5, flag_5 = damage_for_remaining(1)
+        dmg_clamped, flag_clamped = damage_for_remaining(0)
+
+        self.assertGreater(dmg_0, 0.0)
+        self.assertEqual(flag_0, 0.0)
+        self.assertEqual(flag_2, 1.0)
+        self.assertEqual(flag_5, 1.0)
+        self.assertEqual(flag_clamped, 1.0)
+        self.assertAlmostEqual(dmg_2 / dmg_0, 1.2, places=6)
+        self.assertAlmostEqual(dmg_5 / dmg_0, 1.5, places=6)
+        self.assertAlmostEqual(dmg_clamped, dmg_5, places=6)
+
+    def test_air_balloon_ground_immunity_in_v2_damage_and_defense(self) -> None:
+        battle_state = state(can_tera=False)
+        battle_state["player_active_pokemon"]["ability"] = "moldbreaker"
+        battle_state["player_active_pokemon"]["item"] = "airballoon"
+        battle_state["player_active_pokemon"]["types"] = "fire steel"
+        battle_state["player_active_pokemon"]["moves"] = [move("earthquake", "ground")]
+
+        heatran = pokemon("heatran", [move("earthquake", "ground")])
+        heatran["types"] = "fire steel"
+        heatran["item"] = "airballoon"
+        battle_state["opponent_active_pokemon"] = heatran
+
+        matrix = candidate_feature_matrix(battle_state)
+        self.assertEqual(feature(matrix, 0, "effectiveness_immune"), 1.0)
+        self.assertEqual(feature(matrix, 0, "ability_immunity_applied"), 0.0)
+        self.assertEqual(feature(matrix, 0, "damage_max_target_hp"), 0.0)
+        self.assertEqual(feature(matrix, 0, "ko_possible"), 0.0)
+        # Defender's own Air Balloon makes it immune to opponent's known Earthquake.
+        self.assertEqual(feature(matrix, 0, "candidate_known_defensive_worst"), 0.0)
+        self.assertEqual(feature(matrix, 0, "candidate_known_move_immunity_fraction"), 1.0)
 
     def test_v2_cache_is_isolated_from_v1(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import math
 import re
@@ -11,12 +12,25 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
+import numpy as np
 import torch
 from poke_env.battle.abstract_battle import AbstractBattle
 from poke_env.player.battle_order import BattleOrder
 from poke_env.player.player import Player
 
 from pokemon_battler.core.actions import action_label, describe_action
+from pokemon_battler.core.observations import canonicalize_observation
+from pokemon_battler.data.compact_cache import extract_compact_turn
+from pokemon_battler.models.interaction_features import (
+    build_interaction_observation_features,
+    pokemon_features,
+)
+from pokemon_battler.models.sequence_policy import (
+    SEQUENCE_POLICY_SCHEMA,
+    BattleSequencePolicy,
+    has_sequence_policy,
+    load_sequence_policy,
+)
 from pokemon_battler.showdown.live_state import (
     LiveBattleTracker,
     live_action_to_order,
@@ -96,6 +110,7 @@ class InteractionPrediction:
     value_probability: float
     latency_seconds: float
     hidden_state: torch.Tensor | None = None
+    kv_cache: Any = None
 
 
 class InteractionPolicyRuntime:
@@ -114,16 +129,93 @@ class InteractionPolicyRuntime:
         attn_implementation: str | None = None,
         action_value_weight: float | None = None,
         structured_blend_weight: float | None = None,
+        structured_only: bool = False,
         load_preview_head: bool = True,
     ) -> None:
         self.checkpoint = Path(checkpoint)
+        self.structured_only = bool(structured_only)
+        metadata = load_training_metadata(self.checkpoint)
+        self.metadata = metadata
+        self.sequence_model: BattleSequencePolicy | None = None
+        self.is_sequence_policy = False
+        self._sequence_autocast_dtype: torch.dtype | None = None
+        if has_sequence_policy(self.checkpoint):
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            self.sequence_model = load_sequence_policy(self.checkpoint, self.device)
+            self.sequence_model.eval()
+            resolved_dtype = dtype or str(metadata.get("dtype", "auto"))
+            if self.device.type == "cuda":
+                if resolved_dtype == "float32":
+                    self._sequence_autocast_dtype = None
+                elif resolved_dtype == "float16":
+                    self._sequence_autocast_dtype = torch.float16
+                elif torch.cuda.is_bf16_supported():
+                    self._sequence_autocast_dtype = torch.bfloat16
+            self.model = None
+            self.tokenizer = None
+            self.head = None
+            self.collator = None
+            self.logits_parameter = None
+            self.structured_head = None
+            self.structured_blend_weight: float | None = None
+            self.trajectory_head = None
+            self.residual_head = None
+            self.preview_head = None
+            self.preview_collator = None
+            self.structured_only = False
+            self.is_sequence_policy = True
+            self.model_name = SEQUENCE_POLICY_SCHEMA
+            self.max_length = max_length or int(metadata.get("max_length", 4096))
+            self.prompt_format = prompt_format or str(
+                metadata.get("prompt_format", "mechanics-v2")
+            )
+            configured_action_value_weight = float(
+                metadata.get("deployment_action_value_weight", 0.0) or 0.0
+            )
+            self.action_value_weight = (
+                configured_action_value_weight
+                if action_value_weight is None
+                else float(action_value_weight)
+            )
+            return
+        if self.structured_only:
+            if not has_structured_head(self.checkpoint):
+                raise FileNotFoundError(
+                    "Structured-only checkpoint is missing "
+                    f"structured_policy_head.safetensors: {self.checkpoint}"
+                )
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            self.model = None
+            self.tokenizer = None
+            self.head = None
+            self.collator = None
+            self.logits_parameter = None
+            self.trajectory_head = None
+            self.residual_head = None
+            self.preview_head = None
+            self.preview_collator = None
+            self.model_name = "structured-only"
+            self.max_length = max_length or int(metadata.get("max_length", 4096))
+            self.prompt_format = prompt_format or str(
+                metadata.get("prompt_format", "mechanics-v2")
+            )
+            self.structured_head = load_structured_head(self.checkpoint, self.device)
+            self.structured_head.eval()
+            self.structured_blend_weight: float | None = None
+            configured_action_value_weight = float(
+                metadata.get("deployment_action_value_weight", 0.0) or 0.0
+            )
+            self.action_value_weight = (
+                configured_action_value_weight
+                if action_value_weight is None
+                else float(action_value_weight)
+            )
+            return
         if not has_interaction_head(self.checkpoint):
             raise FileNotFoundError(
                 f"Interaction checkpoint is missing interaction_head.safetensors: "
                 f"{self.checkpoint}"
             )
-        metadata = load_training_metadata(self.checkpoint)
-        self.metadata = metadata
         self.model_name = model_name or str(metadata.get("model", "Qwen/Qwen2.5-0.5B"))
         self.max_length = max_length or int(metadata.get("max_length", 4096))
         self.prompt_format = prompt_format or str(
@@ -216,7 +308,152 @@ class InteractionPolicyRuntime:
                 self.tokenizer, max_length=self.max_length
             )
 
+    def _sequence_autocast(self):
+        if self.device.type == "cuda" and self._sequence_autocast_dtype is not None:
+            return torch.amp.autocast(
+                device_type="cuda",
+                dtype=self._sequence_autocast_dtype,
+            )
+        return nullcontext()
+
+    def _sequence_preview_tensors(
+        self, row: dict[str, Any]
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        player_raw = sorted(
+            row.get("player_roster") or [],
+            key=lambda pokemon: int(pokemon.get("slot", 99)),
+        )
+        opponent_raw = sorted(
+            row.get("opponent_roster") or [],
+            key=lambda pokemon: int(pokemon.get("slot", 99)),
+        )
+        if not 1 <= len(player_raw) <= 6:
+            raise ValueError(
+                f"Team preview requires 1..6 player Pokémon; got {len(player_raw)}"
+            )
+        player_roster = [
+            {**pokemon, "side": "player", "slot": index}
+            for index, pokemon in enumerate(player_raw)
+        ]
+        opponent_roster = [
+            {**pokemon, "side": "opponent", "slot": index}
+            for index, pokemon in enumerate(opponent_raw[:6])
+        ]
+        state = dict(row.get("state") or {})
+        state.setdefault("format", "gen9ou")
+        state.setdefault("player_active_pokemon", player_roster[0])
+        state.setdefault(
+            "opponent_active_pokemon",
+            opponent_roster[0] if opponent_roster else {},
+        )
+        preview_row = {
+            **row,
+            "state": state,
+            "player_roster": player_roster,
+            "opponent_roster": opponent_roster,
+        }
+        numeric, ids, mask = pokemon_features(preview_row)
+        return (
+            torch.tensor([numeric], dtype=torch.float32, device=self.device),
+            torch.tensor([ids], dtype=torch.long, device=self.device),
+            torch.tensor([mask], dtype=torch.bool, device=self.device),
+        )
+
+    def _sequence_turn_batch(
+        self,
+        row: dict[str, Any],
+        *,
+        previous_action: int,
+        previous_reward: float,
+    ) -> dict[str, torch.Tensor]:
+        canonical = canonicalize_observation(row)
+        legal_ids = [int(value) for value in canonical["legal_action_ids"]]
+        if not legal_ids:
+            raise ValueError("Live observation has no legal_action_ids")
+        compact_row = (
+            canonical
+            if "action_id" in canonical
+            else {**canonical, "action_id": legal_ids[0]}
+        )
+        compact = extract_compact_turn(compact_row, verify_invariance=False)
+        return {
+            "global_numeric": torch.as_tensor(
+                compact["global_numeric"], dtype=torch.float32, device=self.device
+            ).unsqueeze(0),
+            "global_ids": torch.as_tensor(
+                np.asarray(compact["global_ids"], dtype=np.int64),
+                dtype=torch.long,
+                device=self.device,
+            ).unsqueeze(0),
+            "pokemon_numeric": torch.as_tensor(
+                compact["pokemon_numeric"], dtype=torch.float32, device=self.device
+            ).unsqueeze(0),
+            "pokemon_ids": torch.as_tensor(
+                np.asarray(compact["pokemon_ids"], dtype=np.int64),
+                dtype=torch.long,
+                device=self.device,
+            ).unsqueeze(0),
+            "pokemon_mask": torch.as_tensor(
+                compact["pokemon_mask"], dtype=torch.bool, device=self.device
+            ).unsqueeze(0),
+            "state_candidate_numeric": torch.as_tensor(
+                compact["state_candidate_numeric"],
+                dtype=torch.float32,
+                device=self.device,
+            ).unsqueeze(0),
+            "state_candidate_ids": torch.as_tensor(
+                np.asarray(compact["state_candidate_ids"], dtype=np.int64),
+                dtype=torch.long,
+                device=self.device,
+            ).unsqueeze(0),
+            "action_candidate_numeric": torch.as_tensor(
+                compact["action_candidate_numeric"],
+                dtype=torch.float32,
+                device=self.device,
+            ).unsqueeze(0),
+            "action_candidate_ids": torch.as_tensor(
+                np.asarray(compact["action_candidate_ids"], dtype=np.int64),
+                dtype=torch.long,
+                device=self.device,
+            ).unsqueeze(0),
+            "candidate_mask": torch.as_tensor(
+                compact["candidate_mask"], dtype=torch.bool, device=self.device
+            ).unsqueeze(0),
+            "candidate_actor_slot": torch.as_tensor(
+                np.asarray(compact["candidate_actor_slot"], dtype=np.int64),
+                dtype=torch.long,
+                device=self.device,
+            ).unsqueeze(0),
+            "history_numeric": torch.as_tensor(
+                compact["history_numeric"], dtype=torch.float32, device=self.device
+            ).unsqueeze(0),
+            "history_ids": torch.as_tensor(
+                np.asarray(compact["history_ids"], dtype=np.int64),
+                dtype=torch.long,
+                device=self.device,
+            ).unsqueeze(0),
+            "history_mask": torch.as_tensor(
+                compact["history_mask"], dtype=torch.bool, device=self.device
+            ).unsqueeze(0),
+            "previous_actions": torch.tensor(
+                [int(previous_action)], dtype=torch.long, device=self.device
+            ),
+            "previous_rewards": torch.tensor(
+                [float(previous_reward)], dtype=torch.float32, device=self.device
+            ),
+            "sequence_mask": torch.ones((1,), dtype=torch.bool, device=self.device),
+        }
+
     def predict_team_preview(self, row: dict[str, Any]) -> int:
+        if self.sequence_model is not None:
+            pokemon_numeric, pokemon_ids, pokemon_mask = self._sequence_preview_tensors(
+                row
+            )
+            with torch.inference_mode(), self._sequence_autocast():
+                logits = self.sequence_model.predict_team_preview(
+                    pokemon_numeric, pokemon_ids, pokemon_mask
+                )
+            return int(logits[0].argmax().item())
         if self.preview_head is None or self.preview_collator is None:
             raise FileNotFoundError(
                 f"Checkpoint has no learned team-preview head: {self.checkpoint}"
@@ -235,6 +472,48 @@ class InteractionPolicyRuntime:
             logits = self.preview_head(state_hidden, batch)
         return int(logits[0].argmax().item())
 
+    def _structured_batch(self, row: dict[str, Any]) -> dict[str, torch.Tensor]:
+        canonical = canonicalize_observation(row)
+        features = build_interaction_observation_features(canonical)
+        return {
+            "interaction_global_numeric": torch.tensor(
+                [features["global_numeric"]], dtype=torch.float32, device=self.device
+            ),
+            "interaction_global_ids": torch.tensor(
+                [features["global_ids"]], dtype=torch.long, device=self.device
+            ),
+            "interaction_pokemon_numeric": torch.tensor(
+                [features["pokemon_numeric"]], dtype=torch.float32, device=self.device
+            ),
+            "interaction_pokemon_ids": torch.tensor(
+                [features["pokemon_ids"]], dtype=torch.long, device=self.device
+            ),
+            "interaction_pokemon_mask": torch.tensor(
+                [features["pokemon_mask"]], dtype=torch.bool, device=self.device
+            ),
+            "interaction_candidate_numeric": torch.tensor(
+                [features["candidate_numeric"]], dtype=torch.float32, device=self.device
+            ),
+            "interaction_candidate_ids": torch.tensor(
+                [features["candidate_ids"]], dtype=torch.long, device=self.device
+            ),
+            "legal_action_mask": torch.tensor(
+                [features["candidate_mask"]], dtype=torch.bool, device=self.device
+            ),
+            "interaction_candidate_actor_slot": torch.tensor(
+                [features["candidate_actor_slot"]], dtype=torch.long, device=self.device
+            ),
+            "interaction_history_numeric": torch.tensor(
+                [features["history_numeric"]], dtype=torch.float32, device=self.device
+            ),
+            "interaction_history_ids": torch.tensor(
+                [features["history_ids"]], dtype=torch.long, device=self.device
+            ),
+            "interaction_history_mask": torch.tensor(
+                [features["history_mask"]], dtype=torch.bool, device=self.device
+            ),
+        }
+
     def predict(
         self,
         row: dict[str, Any],
@@ -242,77 +521,125 @@ class InteractionPolicyRuntime:
         sample: bool = False,
         temperature: float = 1.0,
         hidden_state: torch.Tensor | None = None,
+        kv_cache: Any = None,
         previous_action: int = PREVIOUS_ACTION_SENTINEL,
         previous_reward: float = 0.0,
     ) -> InteractionPrediction:
         if temperature <= 0:
             raise ValueError("temperature must be positive")
         started = perf_counter()
-        batch = {
-            key: value.to(self.device)
-            for key, value in self.collator([row]).items()
-        }
-        with torch.inference_mode():
-            outputs = interaction_outputs(
-                self.model,
-                self.head,
-                batch,
-                logits_parameter=self.logits_parameter,
-            )
-            if self.structured_head is not None and self.structured_blend_weight:
-                structured_hidden = torch.zeros(
-                    (1, self.structured_head.qwen_hidden_size),
-                    dtype=torch.float32,
-                    device=self.device,
-                )
-                structured_outputs = self.structured_head(structured_hidden, batch)
-                legal_mask = batch["legal_action_mask"]
-                combined_logits = outputs["action_log_probs"].float() + (
-                    self.structured_blend_weight
-                    * structured_outputs["action_log_probs"].float()
-                )
-                combined_logits = combined_logits.masked_fill(
-                    ~legal_mask, float("-inf")
-                )
-                outputs["action_log_probs"] = torch.log_softmax(
-                    combined_logits, dim=-1
-                )
         next_hidden: torch.Tensor | None = None
-        if self.trajectory_head is not None:
-            with torch.inference_mode():
-                trajectory_outputs = self.trajectory_head.step(
-                    outputs["global_embedding"],
-                    outputs["candidate_embeddings"],
-                    batch["legal_action_mask"],
-                    torch.tensor([previous_action], device=self.device),
-                    torch.tensor([previous_reward], device=self.device),
-                    hidden_state=hidden_state,
-                )
-            action_log_probs = trajectory_outputs["action_log_probs"][0, 0].float().cpu()
-            raw_action_values = torch.minimum(
-                trajectory_outputs["q1"], trajectory_outputs["q2"]
-            )[0, 0].float().cpu()
-            raw_value = trajectory_outputs["values"][0, 0].float().cpu()
-            returned_hidden = trajectory_outputs["hidden_state"]
-            if isinstance(returned_hidden, torch.Tensor):
-                next_hidden = returned_hidden.detach()
-        elif self.residual_head is not None:
-            with torch.inference_mode():
-                residual_outputs = self.residual_head(
-                    outputs["global_embedding"],
-                    outputs["candidate_embeddings"],
-                    batch["legal_action_mask"],
-                    outputs["action_log_probs"],
-                )
-            action_log_probs = residual_outputs["action_log_probs"][0].float().cpu()
-            raw_action_values = outputs["action_value_logits"][0].float().cpu()
-            raw_value = outputs["value_logits"][0].float().cpu()
+        next_kv_cache: Any = None
+        if self.sequence_model is not None:
+            turn_batch = self._sequence_turn_batch(
+                row,
+                previous_action=previous_action,
+                previous_reward=previous_reward,
+            )
+            with torch.inference_mode(), self._sequence_autocast():
+                seq_outputs = self.sequence_model.step(turn_batch, kv_cache=kv_cache)
+            action_log_probs = seq_outputs["action_log_probs"][0].float().cpu()
+            raw_action_values = (
+                torch.minimum(seq_outputs["q1_values"], seq_outputs["q2_values"])[0]
+                .mean(dim=-1)
+                .float()
+                .cpu()
+            )
+            raw_value = seq_outputs["v_values"][0, -1].float().cpu()
+            next_kv_cache = [
+                (key.detach(), value.detach())
+                for key, value in seq_outputs["kv_cache"]
+            ]
         else:
-            action_log_probs = outputs["action_log_probs"][0].float().cpu()
-            raw_action_values = outputs["action_value_logits"][0].float().cpu()
-            raw_value = outputs["value_logits"][0].float().cpu()
+            if self.structured_only:
+                assert self.structured_head is not None
+                batch = self._structured_batch(row)
+                with torch.inference_mode():
+                    structured_hidden = torch.zeros(
+                        (1, self.structured_head.qwen_hidden_size),
+                        dtype=torch.float32,
+                        device=self.device,
+                    )
+                    outputs = self.structured_head(structured_hidden, batch)
+            else:
+                assert self.collator is not None
+                assert self.model is not None
+                assert self.head is not None
+                batch = {
+                    key: value.to(self.device)
+                    for key, value in self.collator([row]).items()
+                }
+                with torch.inference_mode():
+                    outputs = interaction_outputs(
+                        self.model,
+                        self.head,
+                        batch,
+                        logits_parameter=self.logits_parameter,
+                    )
+                    if self.structured_head is not None and self.structured_blend_weight:
+                        structured_hidden = torch.zeros(
+                            (1, self.structured_head.qwen_hidden_size),
+                            dtype=torch.float32,
+                            device=self.device,
+                        )
+                        structured_outputs = self.structured_head(
+                            structured_hidden, batch
+                        )
+                        legal_mask = batch["legal_action_mask"]
+                        combined_logits = outputs["action_log_probs"].float() + (
+                            self.structured_blend_weight
+                            * structured_outputs["action_log_probs"].float()
+                        )
+                        combined_logits = combined_logits.masked_fill(
+                            ~legal_mask, float("-inf")
+                        )
+                        outputs["action_log_probs"] = torch.log_softmax(
+                            combined_logits, dim=-1
+                        )
+            if self.trajectory_head is not None:
+                with torch.inference_mode():
+                    trajectory_outputs = self.trajectory_head.step(
+                        outputs["global_embedding"],
+                        outputs["candidate_embeddings"],
+                        batch["legal_action_mask"],
+                        torch.tensor([previous_action], device=self.device),
+                        torch.tensor([previous_reward], device=self.device),
+                        hidden_state=hidden_state,
+                    )
+                action_log_probs = (
+                    trajectory_outputs["action_log_probs"][0, 0].float().cpu()
+                )
+                raw_action_values = (
+                    torch.minimum(trajectory_outputs["q1"], trajectory_outputs["q2"])[
+                        0, 0
+                    ]
+                    .float()
+                    .cpu()
+                )
+                raw_value = trajectory_outputs["values"][0, 0].float().cpu()
+                returned_hidden = trajectory_outputs["hidden_state"]
+                if isinstance(returned_hidden, torch.Tensor):
+                    next_hidden = returned_hidden.detach()
+            elif self.residual_head is not None:
+                with torch.inference_mode():
+                    residual_outputs = self.residual_head(
+                        outputs["global_embedding"],
+                        outputs["candidate_embeddings"],
+                        batch["legal_action_mask"],
+                        outputs["action_log_probs"],
+                    )
+                action_log_probs = residual_outputs["action_log_probs"][0].float().cpu()
+                raw_action_values = outputs["action_value_logits"][0].float().cpu()
+                raw_value = outputs["value_logits"][0].float().cpu()
+            else:
+                action_log_probs = outputs["action_log_probs"][0].float().cpu()
+                raw_action_values = outputs["action_value_logits"][0].float().cpu()
+                raw_value = outputs["value_logits"][0].float().cpu()
         legal = [int(value) for value in row["legal_action_ids"]]
-        if self.trajectory_head is not None:
+        uses_signed_values = (
+            self.trajectory_head is not None or self.sequence_model is not None
+        )
+        if uses_signed_values:
             action_values = {
                 action_id: float(((raw_action_values[action_id] + 1.0) / 2.0).clamp(0, 1))
                 for action_id in legal
@@ -374,7 +701,7 @@ class InteractionPolicyRuntime:
         )
         value_probability = (
             float(((raw_value + 1.0) / 2.0).clamp(0, 1).item())
-            if self.trajectory_head is not None
+            if uses_signed_values
             else float(torch.sigmoid(raw_value).item())
         )
         return InteractionPrediction(
@@ -386,6 +713,7 @@ class InteractionPolicyRuntime:
             value_probability=value_probability,
             latency_seconds=perf_counter() - started,
             hidden_state=next_hidden,
+            kv_cache=next_kv_cache,
         )
 
 
@@ -443,6 +771,7 @@ class InteractionPlayer(Player):
         self.fallback_count = 0
         self.inference_latencies: list[float] = []
         self.temporal_hidden: dict[str, torch.Tensor | None] = {}
+        self.sequence_kv_cache: dict[str, Any] = {}
         self.temporal_previous_action: dict[str, int] = {}
         self.temporal_last_turn: dict[str, int] = {}
         self.temporal_last_prediction: dict[str, InteractionPrediction] = {}
@@ -453,7 +782,10 @@ class InteractionPlayer(Player):
         if self.team_preview_policy == "random":
             return self.random_teampreview(battle)
         if self.team_preview_policy == "learned":
-            if self.runtime.preview_head is None:
+            if (
+                self.runtime.preview_head is None
+                and getattr(self.runtime, "sequence_model", None) is None
+            ):
                 if not self._missing_preview_warning_emitted:
                     self.logger.warning(
                         "Checkpoint has no team-preview head; using submitted slot one"
@@ -577,42 +909,53 @@ class InteractionPlayer(Player):
         row: dict[str, Any] | None = None
         prediction: InteractionPrediction | None = None
         fallback_reason: str | None = None
+        is_sequence = getattr(self.runtime, "sequence_model", None) is not None
+        is_temporal = (
+            getattr(self.runtime, "trajectory_head", None) is not None or is_sequence
+        )
         try:
             row = tracker.observe(battle)
             turn_index = int(row["turn_index"])
             new_temporal_turn = not (
-                self.runtime.trajectory_head is not None
+                is_temporal
                 and self.temporal_last_turn.get(battle.battle_tag) == turn_index
             )
             if not new_temporal_turn:
                 # Showdown can resend an identical request. Reuse both the sampled
-                # action and post-turn hidden state instead of advancing memory twice.
+                # action and post-turn memory state instead of advancing memory twice.
                 prediction = self.temporal_last_prediction[battle.battle_tag]
             else:
                 history = row.get("history_events") or []
                 previous_reward = (
                     shaped_reward_from_event(history[-1]) if history else 0.0
                 )
-                prediction = self.runtime.predict(
-                    row,
-                    sample=self.sample_actions,
-                    temperature=self.sampling_temperature,
-                    hidden_state=self.temporal_hidden.get(battle.battle_tag),
-                    previous_action=self.temporal_previous_action.get(
+                predict_kwargs: dict[str, Any] = {
+                    "sample": self.sample_actions,
+                    "temperature": self.sampling_temperature,
+                    "hidden_state": self.temporal_hidden.get(battle.battle_tag),
+                    "previous_action": self.temporal_previous_action.get(
                         battle.battle_tag, PREVIOUS_ACTION_SENTINEL
                     ),
-                    previous_reward=previous_reward,
-                )
+                    "previous_reward": previous_reward,
+                }
+                if is_sequence:
+                    predict_kwargs["kv_cache"] = self.sequence_kv_cache.get(
+                        battle.battle_tag
+                    )
+                prediction = self.runtime.predict(row, **predict_kwargs)
             order = live_action_to_order(battle, prediction.action_id)
             if order is None:
                 raise ValueError(
                     f"Predicted {action_label(prediction.action_id)} could not be mapped "
                     "back to the current Showdown request"
                 )
-            if self.runtime.trajectory_head is not None and new_temporal_turn:
+            if is_temporal and new_temporal_turn:
                 # Commit temporal state only after the action has mapped to a
                 # valid Showdown order. A fallback must not enter model memory.
-                self.temporal_hidden[battle.battle_tag] = prediction.hidden_state
+                if is_sequence:
+                    self.sequence_kv_cache[battle.battle_tag] = prediction.kv_cache
+                else:
+                    self.temporal_hidden[battle.battle_tag] = prediction.hidden_state
                 self.temporal_previous_action[battle.battle_tag] = prediction.action_id
                 self.temporal_last_turn[battle.battle_tag] = turn_index
                 self.temporal_last_prediction[battle.battle_tag] = prediction
@@ -679,6 +1022,7 @@ class InteractionPlayer(Player):
             )
         for name in (
             "temporal_hidden",
+            "sequence_kv_cache",
             "temporal_previous_action",
             "temporal_last_turn",
             "temporal_last_prediction",

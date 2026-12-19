@@ -17,7 +17,8 @@ from pokemon_battler.core.mechanics import (
 from pokemon_battler.data.mechanics_cache import build_feature_cache, cache_is_current
 from pokemon_battler.core.prompting import render_prompt
 from pokemon_battler.data.training_data import JsonlOffsetDataset, MechanicsCacheDataset
-from tests.helpers import move, state
+from pokemon_battler.models.interaction_features import _matchup_features
+from tests.helpers import move, pokemon, state
 
 
 def feature(matrix: list[list[float]], action_id: int, name: str) -> float:
@@ -80,6 +81,125 @@ class MechanicsTests(unittest.TestCase):
         matrix = candidate_feature_matrix(battle_state)
 
         self.assertEqual(feature(matrix, 0, "sets_hazard"), 0.0)
+
+    def test_air_balloon_grants_ground_immunity_and_avoids_grounded_hazards(self) -> None:
+        # Heatran (Fire/Steel, 4x weak to Ground) holding Air Balloon is immune to Earthquake,
+        # even when the attacker has Mold Breaker (Air Balloon is an item, not an ability).
+        balloon_state = state(can_tera=False)
+        balloon_state["player_active_pokemon"]["ability"] = "moldbreaker"
+        balloon_state["player_active_pokemon"]["moves"] = [
+            move("closecombat", "fighting"),
+            move("earthquake", "ground"),
+        ]
+        heatran = pokemon("heatran")
+        heatran["types"] = "fire steel"
+        heatran["item"] = "airballoon"
+        balloon_state["opponent_active_pokemon"] = heatran
+        matrix = candidate_feature_matrix(balloon_state)
+
+        # Alphabetical order: A0=closecombat, A1=earthquake.
+        self.assertEqual(feature(matrix, 1, "effectiveness_immune"), 1.0)
+        self.assertEqual(feature(matrix, 1, "effectiveness_scaled"), 0.0)
+        self.assertEqual(feature(matrix, 1, "ability_immunity_applied"), 0.0)
+        self.assertEqual(feature(matrix, 1, "damage_max_target_hp"), 0.0)
+        # Non-Ground move still hits Heatran super-effectively (2x).
+        self.assertEqual(feature(matrix, 0, "effectiveness_double"), 1.0)
+
+        # Sanity check: Mold Breaker still bypasses Levitate when defender has no Air Balloon.
+        levitate_state = deepcopy(balloon_state)
+        levitate_state["opponent_active_pokemon"]["item"] = "leftovers"
+        levitate_state["opponent_active_pokemon"]["ability"] = "levitate"
+        levitate_matrix = candidate_feature_matrix(levitate_state)
+        self.assertEqual(feature(levitate_matrix, 1, "effectiveness_quadruple"), 1.0)
+        self.assertEqual(feature(levitate_matrix, 1, "ability_immunity_applied"), 0.0)
+
+        # Hazard entry: Air Balloon avoids Spikes, Toxic Spikes, and Sticky Web,
+        # while still taking Stealth Rock damage.
+        hazard_state = state(forced_switch=True)
+        hazard_state["player_conditions"] = "stealthrock spikes3 toxicspikes stickyweb"
+        grounded_heatran = pokemon("heatran")
+        grounded_heatran["types"] = "fire steel"
+        grounded_heatran["item"] = "leftovers"
+        balloon_heatran = deepcopy(grounded_heatran)
+        balloon_heatran["item"] = "airballoon"
+
+        hazard_state["available_switches"] = [grounded_heatran]
+        grounded_matrix = candidate_feature_matrix(hazard_state)
+        self.assertAlmostEqual(
+            feature(grounded_matrix, 4, "switch_entry_damage_fraction"), 0.375
+        )
+        self.assertEqual(feature(grounded_matrix, 4, "switch_hazard_toxic_spikes"), 1.0)
+        self.assertEqual(feature(grounded_matrix, 4, "switch_hazard_sticky_web"), 1.0)
+
+        hazard_state["available_switches"] = [balloon_heatran]
+        balloon_hazard_matrix = candidate_feature_matrix(hazard_state)
+        self.assertAlmostEqual(
+            feature(balloon_hazard_matrix, 4, "switch_entry_damage_fraction"), 0.125
+        )
+        self.assertEqual(feature(balloon_hazard_matrix, 4, "switch_hazard_toxic_spikes"), 0.0)
+        self.assertEqual(feature(balloon_hazard_matrix, 4, "switch_hazard_sticky_web"), 0.0)
+
+    def test_status_moves_do_not_pollute_switch_or_matchup_features(self) -> None:
+        charizard = pokemon(
+            "charizard",
+            [
+                move("roost", "flying") | {"category": "status", "base_power": 0},
+                move("willowisp", "fire") | {"category": "status", "base_power": 0},
+            ],
+        )
+        charizard["types"] = "fire flying"
+
+        opponent = pokemon(
+            "chesnaught",
+            [
+                move("stealthrock", "rock") | {"category": "status", "base_power": 0},
+                move("thunderwave", "electric") | {"category": "status", "base_power": 0},
+                move("willowisp", "fire") | {"category": "status", "base_power": 0},
+                move("flamethrower", "fire") | {"category": "special", "base_power": 90},
+            ],
+        )
+        opponent["types"] = "grass fighting"
+
+        battle_state = state(forced_switch=True)
+        battle_state["available_switches"] = [charizard]
+        battle_state["opponent_active_pokemon"] = opponent
+        matrix = candidate_feature_matrix(battle_state)
+
+        # Only Flamethrower (0.5x vs Fire/Flying) is a damaging opponent move;
+        # Stealth Rock (4x Rock) and Thunder Wave (2x Electric) must be ignored.
+        self.assertAlmostEqual(feature(matrix, 4, "switch_known_defensive_worst"), 0.5 / 4.0)
+        self.assertEqual(feature(matrix, 4, "switch_known_move_weakness_fraction"), 0.0)
+        self.assertEqual(feature(matrix, 4, "switch_known_move_resistance_fraction"), 1.0)
+        self.assertAlmostEqual(feature(matrix, 4, "switch_opponent_moves_known_fraction"), 0.25)
+        # Charizard only knows status moves (Roost, Will-O-Wisp) -> no offensive pressure.
+        self.assertEqual(feature(matrix, 4, "switch_best_offensive_effectiveness"), 0.0)
+        self.assertEqual(feature(matrix, 4, "switch_best_damage_pressure"), 0.0)
+
+        matchup = _matchup_features(charizard, opponent, generation=9)
+        self.assertAlmostEqual(matchup["known_defensive_worst"], 0.5 / 4.0)
+        self.assertEqual(matchup["known_move_weakness_fraction"], 0.0)
+        self.assertEqual(matchup["known_move_resistance_fraction"], 1.0)
+        self.assertAlmostEqual(matchup["opponent_moves_known_fraction"], 0.25)
+        self.assertAlmostEqual(matchup["best_offensive_effectiveness"], 1.0 / 4.0)
+        self.assertEqual(matchup["best_damage_pressure"], 0.0)
+
+        # When opponent only knows status moves, defensive worst stays at neutral default (0.25)
+        # in _matchup_features and 0.0 in _switch_features.
+        status_only_opponent = deepcopy(opponent)
+        status_only_opponent["moves"] = [
+            move("stealthrock", "rock"),
+            move("thunderwave", "electric"),
+            move("roost", "flying"),
+        ]
+        status_only_matchup = _matchup_features(charizard, status_only_opponent, generation=9)
+        self.assertAlmostEqual(status_only_matchup["known_defensive_worst"], 1.0 / 4.0)
+        self.assertEqual(status_only_matchup["known_move_weakness_fraction"], 0.0)
+        self.assertEqual(status_only_matchup["opponent_moves_known_fraction"], 0.0)
+
+        battle_state["opponent_active_pokemon"] = status_only_opponent
+        status_only_matrix = candidate_feature_matrix(battle_state)
+        self.assertEqual(feature(status_only_matrix, 4, "switch_known_defensive_worst"), 0.0)
+        self.assertEqual(feature(status_only_matrix, 4, "switch_known_move_weakness_fraction"), 0.0)
 
     def test_cache_round_trip_is_memory_mapped_and_versioned(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

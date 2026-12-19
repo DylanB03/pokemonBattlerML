@@ -2,22 +2,24 @@ from __future__ import annotations
 
 import argparse
 import json
-from argparse import Namespace
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from pokemon_battler.showdown.live_eval import DEFAULT_TEAM
 from pokemon_battler.evaluation.policy_ablation import _comparison, _release_policy_memory
 from pokemon_battler.evaluation.policy_suite import (
-    _checkpoint_preview_enabled,
+    _player_team_chunks,
+    _resolve_enemy_teams,
+    _resolve_player_teams,
+    _resolve_preview_settings,
     _run_policy,
     _schedule,
 )
-from pokemon_battler.showdown.showdown_server import LocalShowdownServer
 from pokemon_battler.models.structured_modeling import has_structured_head
-from pokemon_battler.data.team_pool import resolve_team_pool
+from pokemon_battler.showdown.live_eval import DEFAULT_TEAM
+from pokemon_battler.showdown.poke_env_compat import install_safe_poke_env_shutdown
+from pokemon_battler.showdown.showdown_server import LocalShowdownServer
 
 DEFAULT_BLEND_WEIGHTS = (0.25, 0.5, 0.75, 1.0)
 
@@ -33,6 +35,28 @@ def _weight_slug(value: float) -> str:
     return f"{value:g}".replace("-", "neg").replace(".", "p")
 
 
+def _sweep_configurations(
+    weights: Sequence[float], *, include_structured_only: bool = False
+) -> list[dict[str, Any]]:
+    configurations: list[dict[str, Any]] = [
+        {
+            "name": f"candidate-blend-{_weight_slug(weight)}",
+            "structured_blend_weight": float(weight),
+            "structured_only": False,
+        }
+        for weight in weights
+    ]
+    if include_structured_only:
+        configurations.append(
+            {
+                "name": "candidate-structured-only",
+                "structured_blend_weight": None,
+                "structured_only": True,
+            }
+        )
+    return configurations
+
+
 def run(args: argparse.Namespace) -> dict[str, Any]:
     if args.output_dir.exists():
         raise FileExistsError(args.output_dir)
@@ -43,10 +67,21 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             f"Blend sweep candidate has no structured sidecar: {args.candidate}"
         )
     weights = _normalized_weights(getattr(args, "blend_weights", None))
-    teams = resolve_team_pool(args.enemy_team_file, args.enemy_team_dir, minimum_teams=3)
-    schedule = _schedule(teams, args.games, args.seed)
-    candidate_preview = _checkpoint_preview_enabled(args.candidate, True)
-    champion_preview = _checkpoint_preview_enabled(args.champion, True)
+    include_structured_only = bool(getattr(args, "include_structured_only", False))
+    configurations = _sweep_configurations(
+        weights, include_structured_only=include_structured_only
+    )
+    enemy_teams = _resolve_enemy_teams(args)
+    player_teams = _resolve_player_teams(args)
+    schedule = _schedule(enemy_teams, args.games, args.seed)
+    active_player_teams = [team for team, _ in _player_team_chunks(player_teams, schedule)]
+    requested_preview_policy = str(getattr(args, "team_preview_policy", "learned"))
+    champion_preview, champion_preview_policy = _resolve_preview_settings(
+        args.champion,
+        requested_policy=requested_preview_policy,
+        allow_learned_preview=True,
+        structured_only=False,
+    )
     args.output_dir.mkdir(parents=True)
     with LocalShowdownServer(
         args.showdown_dir,
@@ -59,25 +94,36 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             args.champion,
             schedule,
             args.output_dir / "champion",
+            player_teams=active_player_teams,
             load_preview_head=champion_preview,
-            team_preview_policy="learned" if champion_preview else "first",
+            team_preview_policy=champion_preview_policy,
         )
         _release_policy_memory()
         results = []
-        for index, weight in enumerate(weights):
+        for index, configuration in enumerate(configurations):
+            structured_only = bool(configuration["structured_only"])
+            candidate_preview, candidate_preview_policy = _resolve_preview_settings(
+                args.candidate,
+                requested_policy=requested_preview_policy,
+                allow_learned_preview=True,
+                structured_only=structured_only,
+            )
             candidate = _run_policy(
                 args,
                 args.candidate,
                 schedule,
-                args.output_dir / f"candidate-blend-{_weight_slug(weight)}",
-                structured_blend_weight=weight,
+                args.output_dir / str(configuration["name"]),
+                player_teams=active_player_teams,
+                structured_blend_weight=configuration["structured_blend_weight"],
+                structured_only=structured_only,
                 load_preview_head=candidate_preview,
-                team_preview_policy="learned" if candidate_preview else "first",
+                team_preview_policy=candidate_preview_policy,
             )
             _release_policy_memory()
             comparison = _comparison(candidate, champion, seed=args.seed + index)
             row = {
-                "structured_blend_weight": weight,
+                "structured_blend_weight": configuration["structured_blend_weight"],
+                "structured_only": structured_only,
                 **comparison,
                 "candidate": candidate,
             }
@@ -96,8 +142,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "candidate_checkpoint": str(args.candidate),
         "champion_checkpoint": str(args.champion),
-        "enemy_teams": [str(path) for path in teams],
+        "player_teams": [str(path) for path in active_player_teams],
+        "enemy_teams": [str(path) for path in enemy_teams],
         "schedule": [str(path) for path in schedule],
+        "include_structured_only": include_structured_only,
         "champion": champion,
         "configurations": results,
         "best_configuration": results[0],
@@ -116,9 +164,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--champion", type=Path, required=True)
     parser.add_argument("--team-file", type=Path, default=DEFAULT_TEAM)
+    parser.add_argument("--player-team-file", type=Path, action="append", default=[])
+    parser.add_argument("--player-team-dir", type=Path)
+    parser.add_argument("--player-team-manifest", type=Path)
+    parser.add_argument("--max-player-teams", type=int)
     parser.add_argument("--enemy-team-file", type=Path, action="append", default=[])
     parser.add_argument("--enemy-team-dir", type=Path)
+    parser.add_argument("--enemy-team-manifest", type=Path)
     parser.add_argument("--blend-weight", dest="blend_weights", action="append", type=float)
+    parser.add_argument(
+        "--include-structured-only",
+        action="store_true",
+        help="Also evaluate structured_only=True (without loading Qwen) in the sweep.",
+    )
+    parser.add_argument(
+        "--team-preview-policy",
+        choices=("learned", "first", "random"),
+        default="learned",
+    )
     parser.add_argument("--games", type=int, default=50)
     parser.add_argument("--seed", type=int, default=4242)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -135,6 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    install_safe_poke_env_shutdown()
     run(build_parser().parse_args(argv))
 
 

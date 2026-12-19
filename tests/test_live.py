@@ -1,17 +1,31 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import math
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
+import torch
 from poke_env.teambuilder.constant_teambuilder import ConstantTeambuilder
 
-from pokemon_battler.models.interaction_features import validate_interaction_observation
+from pokemon_battler.models.interaction_features import (
+    POKEMON_NUMERIC_NAMES,
+    pokemon_features,
+    validate_interaction_observation,
+)
+from pokemon_battler.models.interaction_modeling import InteractionPolicyHead
+from pokemon_battler.models.structured_modeling import (
+    STRUCTURED_POLICY_SCHEMA,
+    save_structured_head,
+)
 from pokemon_battler.showdown.live_eval import DEFAULT_TEAM, build_parser
 from pokemon_battler.showdown.live_policy import (
     InteractionPlayer,
+    InteractionPolicyRuntime,
     parse_showdown_rating_update,
 )
 from pokemon_battler.showdown.live_state import (
@@ -49,6 +63,7 @@ def fake_pokemon(
     fainted: bool = False,
     hp: float = 1.0,
     tera_type: str | None = "water",
+    is_terastallized: bool = False,
     request_tera_type: str | None = None,
 ):
     move_list = moves or [fake_move("tackle", power=40)]
@@ -59,6 +74,7 @@ def fake_pokemon(
         current_hp_fraction=hp,
         types=[Named("psychic")],
         tera_type=Named(tera_type) if tera_type else None,
+        is_terastallized=is_terastallized,
         _last_request=(
             {"teraType": request_tera_type} if request_tera_type else None
         ),
@@ -382,6 +398,204 @@ class LivePolicyTests(unittest.TestCase):
         self.assertEqual(args.checkpoint, Path("outputs/interaction-v1-1epoch/policy/final"))
         self.assertEqual(args.team_file, DEFAULT_TEAM)
         self.assertEqual(args.opponent, "heuristic")
+        self.assertFalse(args.structured_only)
+        self.assertTrue(build_parser().parse_args(["--structured-only"]).structured_only)
+
+    def test_terastallized_live_state_and_features_retained_after_switch_and_faint(
+        self,
+    ) -> None:
+        battle = fake_battle()
+        opponent_bench = fake_pokemon("heatran", tera_type="grass")
+        battle.opponent_active_pokemon.tera_type = Named("steel")
+        battle.opponent_team["heatran"] = opponent_bench
+        battle.teampreview_opponent_team = [
+            battle.opponent_active_pokemon,
+            opponent_bench,
+        ]
+        tracker = LiveBattleTracker(battle.battle_tag)
+        tera_idx = POKEMON_NUMERIC_NAMES.index("terastallized")
+
+        def slot_feature(row: dict, side: str, species: str) -> float:
+            numeric, _, _ = pokemon_features(row)
+            roster = row["player_roster"] if side == "player" else row["opponent_roster"]
+            offset = 0 if side == "player" else 6
+            for mon in roster:
+                if mon["name"] == species:
+                    return numeric[offset + int(mon["slot"])][tera_idx]
+            raise AssertionError(f"Missing {side} {species} in roster")
+
+        # Turn 1: neither side has Terastallized yet.
+        row1 = tracker.observe(battle)
+        self.assertFalse(row1["state"]["player_active_pokemon"]["terastallized"])
+        self.assertFalse(row1["state"]["opponent_active_pokemon"]["terastallized"])
+        self.assertEqual(slot_feature(row1, "player", "ironvaliant"), 0.0)
+        self.assertEqual(slot_feature(row1, "opponent", "clefable"), 0.0)
+
+        # Turn 2: both actives Terastallize (even when mock `types` was not mutated).
+        battle.turn = 2
+        battle.last_request = {"rqid": 2}
+        battle.active_pokemon.is_terastallized = True
+        battle.opponent_active_pokemon.is_terastallized = True
+        battle.can_tera = False
+        row2 = tracker.observe(battle)
+        self.assertTrue(row2["state"]["player_active_pokemon"]["terastallized"])
+        self.assertEqual(row2["state"]["player_active_pokemon"]["types"], "water notype")
+        self.assertTrue(row2["state"]["opponent_active_pokemon"]["terastallized"])
+        self.assertEqual(row2["state"]["opponent_active_pokemon"]["types"], "steel notype")
+        self.assertEqual(slot_feature(row2, "player", "ironvaliant"), 1.0)
+        self.assertEqual(slot_feature(row2, "opponent", "clefable"), 1.0)
+        self.assertEqual(slot_feature(row2, "player", "corviknight"), 0.0)
+        self.assertEqual(slot_feature(row2, "opponent", "heatran"), 0.0)
+
+        # Turn 3: both Terastallized Pokémon switch out.
+        ironvaliant = battle.active_pokemon
+        clefable = battle.opponent_active_pokemon
+        corviknight = battle.team["corviknight"]
+        ironvaliant.active = False
+        corviknight.active = True
+        clefable.active = False
+        opponent_bench.active = True
+        battle.active_pokemon = corviknight
+        battle.opponent_active_pokemon = opponent_bench
+        battle.available_moves = list(corviknight.moves.values())
+        battle.available_switches = [ironvaliant, battle.team["gholdengo"]]
+        battle.turn = 3
+        battle.last_request = {"rqid": 3}
+        row3 = tracker.observe(battle)
+        self.assertEqual(slot_feature(row3, "player", "ironvaliant"), 1.0)
+        self.assertEqual(slot_feature(row3, "player", "corviknight"), 0.0)
+        self.assertEqual(slot_feature(row3, "opponent", "clefable"), 1.0)
+        self.assertEqual(slot_feature(row3, "opponent", "heatran"), 0.0)
+
+        # Turn 4: both Terastallized Pokémon faint (player ironvaliant disappears from
+        # bench; opponent clefable switches back in and faints).
+        ironvaliant.fainted = True
+        ironvaliant.current_hp_fraction = 0.0
+        ironvaliant.status = Named("fnt")
+        battle.available_switches = [battle.team["gholdengo"]]
+        clefable.active = True
+        opponent_bench.active = False
+        battle.opponent_active_pokemon = clefable
+        battle.turn = 4
+        battle.last_request = {"rqid": 4}
+        row4 = tracker.observe(battle)
+        self.assertEqual(slot_feature(row4, "player", "ironvaliant"), 1.0)
+        iron_roster = next(
+            mon for mon in row4["player_roster"] if mon["name"] == "ironvaliant"
+        )
+        self.assertTrue(iron_roster["fainted"])
+        self.assertTrue(iron_roster["terastallized"])
+
+        clefable.fainted = True
+        clefable.current_hp_fraction = 0.0
+        clefable.status = Named("fnt")
+        clefable.active = False
+        opponent_bench.active = True
+        battle.opponent_active_pokemon = opponent_bench
+        battle.turn = 5
+        battle.last_request = {"rqid": 5}
+        row5 = tracker.observe(battle)
+        self.assertEqual(slot_feature(row5, "player", "ironvaliant"), 1.0)
+        self.assertEqual(slot_feature(row5, "opponent", "clefable"), 1.0)
+        clef_roster = next(
+            mon for mon in row5["opponent_roster"] if mon["name"] == "clefable"
+        )
+        self.assertTrue(clef_roster["fainted"])
+        self.assertTrue(clef_roster["terastallized"])
+
+    def test_structured_only_runtime_skips_qwen_and_predicts_valid_distribution(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            checkpoint = Path(temporary) / "structured-ckpt"
+            checkpoint.mkdir()
+            metadata = {
+                "structured_policy_schema": STRUCTURED_POLICY_SCHEMA,
+                "interaction_d_model": 32,
+                "interaction_attention_heads": 4,
+                "interaction_layers": 1,
+                "interaction_feedforward_size": 64,
+                "interaction_dropout": 0.0,
+                "interaction_identity_embedding_size": 8,
+            }
+            head = InteractionPolicyHead(
+                16,
+                d_model=32,
+                attention_heads=4,
+                layers=1,
+                feedforward_size=64,
+                dropout=0.0,
+                identity_embedding_size=8,
+                qwen_mode="none",
+            )
+            save_structured_head(head, checkpoint)
+            (checkpoint / "training_config.json").write_text(
+                json.dumps(metadata), encoding="utf-8"
+            )
+            self.assertFalse((checkpoint / "interaction_head.safetensors").exists())
+
+            with (
+                patch(
+                    "pokemon_battler.showdown.live_policy.load_policy_model",
+                    side_effect=AssertionError("Qwen model must not be loaded"),
+                ) as mock_load_model,
+                patch(
+                    "pokemon_battler.showdown.live_policy.load_interaction_head",
+                    side_effect=AssertionError("Interaction head must not be loaded"),
+                ) as mock_load_head,
+            ):
+                runtime = InteractionPolicyRuntime(
+                    checkpoint,
+                    structured_only=True,
+                    action_value_weight=0.25,
+                )
+
+            mock_load_model.assert_not_called()
+            mock_load_head.assert_not_called()
+            self.assertTrue(runtime.structured_only)
+            self.assertEqual(runtime.model_name, "structured-only")
+            self.assertIsNone(runtime.model)
+            self.assertIsNone(runtime.tokenizer)
+            self.assertIsNone(runtime.head)
+            self.assertIsNone(runtime.collator)
+            self.assertIsNone(runtime.logits_parameter)
+            self.assertIsNone(runtime.trajectory_head)
+            self.assertIsNone(runtime.residual_head)
+            self.assertIsNone(runtime.preview_head)
+            self.assertIsNone(runtime.preview_collator)
+            self.assertIsNotNone(runtime.structured_head)
+
+            row = LiveBattleTracker("battle-gen9ou-test").observe(fake_battle())
+            legal = row["legal_action_ids"]
+            prediction = runtime.predict(row)
+            self.assertIn(prediction.action_id, legal)
+            self.assertEqual(set(prediction.log_probabilities), set(legal))
+            self.assertEqual(set(prediction.preferences), set(legal))
+            self.assertEqual(set(prediction.action_values), set(legal))
+            self.assertAlmostEqual(sum(prediction.preferences.values()), 1.0, places=6)
+            self.assertTrue(
+                all(0.0 <= value <= 1.0 for value in prediction.action_values.values())
+            )
+            self.assertTrue(0.0 <= prediction.value_probability <= 1.0)
+            self.assertGreaterEqual(prediction.entropy, 0.0)
+            self.assertGreaterEqual(prediction.latency_seconds, 0.0)
+            self.assertIsNone(prediction.hidden_state)
+            for action_id, prob in prediction.preferences.items():
+                self.assertAlmostEqual(
+                    prediction.log_probabilities[action_id],
+                    math.log(prob),
+                    places=6,
+                )
+
+            torch.manual_seed(0)
+            sampled = runtime.predict(row, sample=True, temperature=0.8)
+            self.assertIn(sampled.action_id, legal)
+            self.assertAlmostEqual(sum(sampled.preferences.values()), 1.0, places=6)
+
+            missing_dir = Path(temporary) / "missing-structured"
+            missing_dir.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                InteractionPolicyRuntime(missing_dir, structured_only=True)
 
 
 if __name__ == "__main__":

@@ -78,17 +78,24 @@ def _pokemon_to_state(pokemon: Pokemon | Any) -> dict[str, Any]:
     moves = [_move_to_state(move) for move in getattr(pokemon, "moves", {}).values()]
     boosts = getattr(pokemon, "boosts", {}) or {}
     stats = getattr(pokemon, "base_stats", {}) or {}
-    types = sorted(
-        _normalized_id(type_, "notype")
-        for type_ in (getattr(pokemon, "types", None) or [])
-    )
-    while len(types) < 2:
-        types.append("notype")
     request = getattr(pokemon, "_last_request", None) or {}
     tera_type = _normalized_id(
         getattr(pokemon, "tera_type", None) or request.get("teraType"),
         "notype",
     )
+    terastallized = bool(
+        getattr(pokemon, "is_terastallized", False)
+        or getattr(pokemon, "terastallized", False)
+    )
+    if terastallized and tera_type != "notype":
+        types = [tera_type, "notype"]
+    else:
+        types = sorted(
+            _normalized_id(type_, "notype")
+            for type_ in (getattr(pokemon, "types", None) or [])
+        )
+        while len(types) < 2:
+            types.append("notype")
     status = _normalized_id(getattr(pokemon, "status", None), "nostatus")
     return {
         "name": _normalized_id(getattr(pokemon, "species", None), "unknownpokemon"),
@@ -100,6 +107,7 @@ def _pokemon_to_state(pokemon: Pokemon | Any) -> dict[str, Any]:
         "hp_pct": float(getattr(pokemon, "current_hp_fraction", 0.0) or 0.0),
         "types": " ".join(types[:2]),
         "tera_type": tera_type,
+        "terastallized": terastallized,
         "item": _unknown_identity(getattr(pokemon, "item", None), "item"),
         "ability": _unknown_identity(getattr(pokemon, "ability", None), "ability"),
         "lvl": int(getattr(pokemon, "level", 100) or 100),

@@ -54,10 +54,13 @@ pokemon-residual-cache = "pokemon_battler.data.residual_cache:main"
 pokemon-residual-run = "pokemon_battler.pipelines.residual_pipeline:main"
 pokemon-metamon-assets = "pokemon_battler.data.metamon_assets:main"
 pokemon-parallel-trajectory-prepare = "pokemon_battler.data.parallel_trajectory_prepare:main"
+pokemon-compact-prepare = "pokemon_battler.data.compact_prepare:main"
 pokemon-parallel-interaction-cache = "pokemon_battler.data.parallel_interaction_cache:main"
 pokemon-structured-train = "pokemon_battler.training.structured_train:main"
 pokemon-structured-blend-sweep = "pokemon_battler.evaluation.structured_blend_sweep:main"
 pokemon-large-offline-run = "pokemon_battler.pipelines.large_offline_pipeline:main"
+pokemon-sequence-train = "pokemon_battler.training.sequence_train:main"
+pokemon-sequence-selfplay = "pokemon_battler.pipelines.sequence_selfplay:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pokemon_battler"]

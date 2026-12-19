@@ -15,6 +15,15 @@ import numpy as np
 import torch
 from torch.utils.data import ConcatDataset, DataLoader, Dataset, Subset
 
+from pokemon_battler.data.compact_cache import (
+    COMPACT_CACHE_SCHEMA,
+    CompactTurnDataset,
+    ShardGroupedBatchSampler,
+    is_compact_cache_dir,
+    reconstruct_candidate_ids,
+    reconstruct_candidate_numeric,
+    reconstruct_interaction_row,
+)
 from pokemon_battler.data.interaction_cache import (
     ARRAY_SPECS,
     INTERACTION_CACHE_SCHEMA,
@@ -106,29 +115,10 @@ class ShardedInteractionDataset(Dataset[dict[str, Any]]):
 
 class StructuredPolicyCollator:
     def __call__(self, rows: Sequence[dict[str, Any]]) -> dict[str, torch.Tensor]:
-        features = [row["_interaction_features"] for row in rows]
-
-        def stack(name: str, dtype: torch.dtype) -> torch.Tensor:
-            return torch.stack(
-                [torch.tensor(np.asarray(item[name]), dtype=dtype) for item in features]
-            )
-
         actions = [int(row["action_id"]) for row in rows]
         outcomes = [int(row.get("outcome_code", 0)) for row in rows]
         decisions = [max(int(row.get("battle_decision_count", 1)), 1) for row in rows]
-        return {
-            "interaction_global_numeric": stack("global_numeric", torch.float32),
-            "interaction_global_ids": stack("global_ids", torch.long),
-            "interaction_pokemon_numeric": stack("pokemon_numeric", torch.float32),
-            "interaction_pokemon_ids": stack("pokemon_ids", torch.long),
-            "interaction_pokemon_mask": stack("pokemon_mask", torch.bool),
-            "interaction_candidate_numeric": stack("candidate_numeric", torch.float32),
-            "interaction_candidate_ids": stack("candidate_ids", torch.long),
-            "legal_action_mask": stack("candidate_mask", torch.bool),
-            "interaction_candidate_actor_slot": stack("candidate_actor_slot", torch.long),
-            "interaction_history_numeric": stack("history_numeric", torch.float32),
-            "interaction_history_ids": stack("history_ids", torch.long),
-            "interaction_history_mask": stack("history_mask", torch.bool),
+        targets = {
             "action_ids": torch.tensor(actions, dtype=torch.long),
             "action_family_ids": torch.tensor(
                 [0 if action < 4 else 1 if action < 9 else 2 for action in actions],
@@ -142,6 +132,88 @@ class StructuredPolicyCollator:
                 [min(max(32.0 / count, 0.25), 4.0) for count in decisions],
                 dtype=torch.float32,
             ),
+        }
+
+        if rows and all("_compact_features" in row for row in rows):
+            compact = [row["_compact_features"] for row in rows]
+
+            def stack_np(name: str) -> np.ndarray:
+                return np.stack([item[name] for item in compact], axis=0)
+
+            candidate_mask = stack_np("candidate_mask")
+            candidate_numeric = reconstruct_candidate_numeric(
+                stack_np("state_candidate_numeric"),
+                stack_np("action_candidate_numeric"),
+                candidate_mask,
+            )
+            candidate_ids = reconstruct_candidate_ids(
+                stack_np("state_candidate_ids"),
+                stack_np("action_candidate_ids"),
+                candidate_mask,
+                dtype=np.int64,
+            )
+            return {
+                "interaction_global_numeric": torch.from_numpy(
+                    stack_np("global_numeric").astype(np.float32)
+                ),
+                "interaction_global_ids": torch.from_numpy(
+                    stack_np("global_ids").astype(np.int64)
+                ),
+                "interaction_pokemon_numeric": torch.from_numpy(
+                    stack_np("pokemon_numeric").astype(np.float32)
+                ),
+                "interaction_pokemon_ids": torch.from_numpy(
+                    stack_np("pokemon_ids").astype(np.int64)
+                ),
+                "interaction_pokemon_mask": torch.from_numpy(
+                    stack_np("pokemon_mask").astype(np.bool_)
+                ),
+                "interaction_candidate_numeric": torch.from_numpy(
+                    candidate_numeric.astype(np.float32)
+                ),
+                "interaction_candidate_ids": torch.from_numpy(candidate_ids),
+                "legal_action_mask": torch.from_numpy(candidate_mask.astype(np.bool_)),
+                "interaction_candidate_actor_slot": torch.from_numpy(
+                    stack_np("candidate_actor_slot").astype(np.int64)
+                ),
+                "interaction_history_numeric": torch.from_numpy(
+                    stack_np("history_numeric").astype(np.float32)
+                ),
+                "interaction_history_ids": torch.from_numpy(
+                    stack_np("history_ids").astype(np.int64)
+                ),
+                "interaction_history_mask": torch.from_numpy(
+                    stack_np("history_mask").astype(np.bool_)
+                ),
+                **targets,
+            }
+
+        features = [
+            row["_interaction_features"]
+            if "_interaction_features" in row
+            else reconstruct_interaction_row(row["_compact_features"])
+            for row in rows
+        ]
+
+        def stack(name: str, dtype: torch.dtype) -> torch.Tensor:
+            return torch.stack(
+                [torch.tensor(np.asarray(item[name]), dtype=dtype) for item in features]
+            )
+
+        return {
+            "interaction_global_numeric": stack("global_numeric", torch.float32),
+            "interaction_global_ids": stack("global_ids", torch.long),
+            "interaction_pokemon_numeric": stack("pokemon_numeric", torch.float32),
+            "interaction_pokemon_ids": stack("pokemon_ids", torch.long),
+            "interaction_pokemon_mask": stack("pokemon_mask", torch.bool),
+            "interaction_candidate_numeric": stack("candidate_numeric", torch.float32),
+            "interaction_candidate_ids": stack("candidate_ids", torch.long),
+            "legal_action_mask": stack("candidate_mask", torch.bool),
+            "interaction_candidate_actor_slot": stack("candidate_actor_slot", torch.long),
+            "interaction_history_numeric": stack("history_numeric", torch.float32),
+            "interaction_history_ids": stack("history_ids", torch.long),
+            "interaction_history_mask": stack("history_mask", torch.bool),
+            **targets,
         }
 
 
@@ -251,8 +323,9 @@ def _copy_source_checkpoint(source: Path, output: Path) -> None:
 def train_structured_policy(
     *,
     source_checkpoint: Path,
-    prepared_dir: Path,
-    cache_dir: Path,
+    prepared_dir: Path | None = None,
+    cache_dir: Path | None = None,
+    compact_cache_dir: Path | None = None,
     output_dir: Path,
     epochs: int = 3,
     batch_size: int = 128,
@@ -269,7 +342,10 @@ def train_structured_policy(
     blend_weight: float = 0.5,
     rehearsal_prepared_dir: Path | None = None,
     rehearsal_cache_dir: Path | None = None,
+    rehearsal_compact_cache_dir: Path | None = None,
     rehearsal_ratio: float = 0.0,
+    max_cached_shards: int = 2,
+    shard_window: int = 1,
     num_workers: int = 4,
     device_name: str = "auto",
     seed: int = 42,
@@ -279,6 +355,8 @@ def train_structured_policy(
         raise FileExistsError(output_dir)
     if epochs <= 0 or batch_size <= 0 or eval_batch_size <= 0 or num_workers < 0:
         raise ValueError("Training sizes must be positive and num_workers non-negative")
+    if max_cached_shards <= 0 or shard_window <= 0:
+        raise ValueError("max_cached_shards and shard_window must be positive")
     if (
         learning_rate <= 0
         or family_weight < 0
@@ -292,9 +370,42 @@ def train_structured_policy(
             "Learning rate must be positive, loss/blend weights non-negative, and "
             "rehearsal-ratio in [0, 1)"
         )
-    if (rehearsal_prepared_dir is None) != (rehearsal_cache_dir is None):
+    if compact_cache_dir is not None:
+        if cache_dir is not None and cache_dir != compact_cache_dir:
+            raise ValueError("Provide either cache_dir or compact_cache_dir, not conflicting paths")
+        resolved_cache_dir = compact_cache_dir
+        using_compact = True
+    elif cache_dir is not None:
+        resolved_cache_dir = cache_dir
+        using_compact = is_compact_cache_dir(resolved_cache_dir)
+    else:
+        raise ValueError("Either cache_dir or compact_cache_dir must be provided")
+    if not using_compact and prepared_dir is None:
+        raise ValueError("Legacy interaction-v1 caches require prepared_dir")
+
+    if rehearsal_compact_cache_dir is not None:
+        if (
+            rehearsal_cache_dir is not None
+            and rehearsal_cache_dir != rehearsal_compact_cache_dir
+        ):
+            raise ValueError(
+                "Provide either rehearsal_cache_dir or rehearsal_compact_cache_dir, "
+                "not conflicting paths"
+            )
+        resolved_rehearsal_cache_dir: Path | None = rehearsal_compact_cache_dir
+        rehearsal_is_compact = True
+    elif rehearsal_cache_dir is not None:
+        resolved_rehearsal_cache_dir = rehearsal_cache_dir
+        rehearsal_is_compact = is_compact_cache_dir(resolved_rehearsal_cache_dir)
+    else:
+        resolved_rehearsal_cache_dir = None
+        rehearsal_is_compact = False
+
+    if not rehearsal_is_compact and (rehearsal_prepared_dir is None) != (
+        resolved_rehearsal_cache_dir is None
+    ):
         raise ValueError("Rehearsal prepared and cache directories must be provided together")
-    if rehearsal_ratio and rehearsal_prepared_dir is None:
+    if rehearsal_ratio and resolved_rehearsal_cache_dir is None:
         raise ValueError("A positive rehearsal ratio requires rehearsal data")
     if not 0.5 < expectile < 1 or advantage_temperature <= 0:
         raise ValueError("expectile must be in (0.5, 1) and advantage temperature positive")
@@ -314,15 +425,41 @@ def train_structured_policy(
         source_checkpoint / "structured_policy_head.safetensors"
     ).is_file()
     head = initialize_structured_head(source_checkpoint, metadata, device)
-    new_train_dataset = ShardedInteractionDataset(prepared_dir, cache_dir, "train")
+    if using_compact:
+        new_train_dataset: Dataset[dict[str, Any]] = CompactTurnDataset(
+            resolved_cache_dir,
+            "train",
+            max_cached_shards=max_cached_shards,
+            reconstruct=False,
+        )
+        validation_dataset: Dataset[dict[str, Any]] = CompactTurnDataset(
+            resolved_cache_dir,
+            "validation",
+            max_cached_shards=max_cached_shards,
+            reconstruct=False,
+        )
+    else:
+        assert prepared_dir is not None
+        new_train_dataset = ShardedInteractionDataset(prepared_dir, resolved_cache_dir, "train")
+        validation_dataset = ShardedInteractionDataset(
+            prepared_dir, resolved_cache_dir, "validation"
+        )
     rehearsal_examples = 0
     train_dataset: Dataset[dict[str, Any]] = new_train_dataset
     if rehearsal_ratio:
-        assert rehearsal_prepared_dir is not None
-        assert rehearsal_cache_dir is not None
-        rehearsal_dataset = ShardedInteractionDataset(
-            rehearsal_prepared_dir, rehearsal_cache_dir, "train"
-        )
+        assert resolved_rehearsal_cache_dir is not None
+        if rehearsal_is_compact:
+            rehearsal_dataset: Dataset[dict[str, Any]] = CompactTurnDataset(
+                resolved_rehearsal_cache_dir,
+                "train",
+                max_cached_shards=max_cached_shards,
+                reconstruct=False,
+            )
+        else:
+            assert rehearsal_prepared_dir is not None
+            rehearsal_dataset = ShardedInteractionDataset(
+                rehearsal_prepared_dir, resolved_rehearsal_cache_dir, "train"
+            )
         requested_rehearsal = round(
             len(new_train_dataset) * rehearsal_ratio / (1.0 - rehearsal_ratio)
         )
@@ -333,7 +470,6 @@ def train_structured_policy(
         train_dataset = ConcatDataset(
             [new_train_dataset, Subset(rehearsal_dataset, rehearsal_indices)]
         )
-    validation_dataset = ShardedInteractionDataset(prepared_dir, cache_dir, "validation")
     collator = StructuredPolicyCollator()
     loader_kwargs: dict[str, Any] = {
         "num_workers": num_workers,
@@ -347,13 +483,29 @@ def train_structured_policy(
                 "multiprocessing_context": "spawn",
             }
         )
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=batch_size,
-        shuffle=True,
-        collate_fn=collator,
-        **loader_kwargs,
-    )
+    uses_compact_loader = using_compact or (bool(rehearsal_ratio) and rehearsal_is_compact)
+    if uses_compact_loader:
+        train_batch_sampler = ShardGroupedBatchSampler(
+            train_dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            shard_window=shard_window,
+            seed=seed,
+        )
+        train_loader = DataLoader(
+            train_dataset,
+            batch_sampler=train_batch_sampler,
+            collate_fn=collator,
+            **loader_kwargs,
+        )
+    else:
+        train_loader = DataLoader(
+            train_dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            collate_fn=collator,
+            **loader_kwargs,
+        )
     validation_loader = DataLoader(
         validation_dataset,
         batch_size=eval_batch_size,
@@ -466,8 +618,9 @@ def train_structured_policy(
     report = {
         "schema": "structured-policy-training-v2",
         "source_checkpoint": str(source_checkpoint),
-        "prepared_dir": str(prepared_dir),
-        "cache_dir": str(cache_dir),
+        "prepared_dir": str(prepared_dir) if prepared_dir is not None else None,
+        "cache_dir": str(resolved_cache_dir),
+        "cache_schema": COMPACT_CACHE_SCHEMA if using_compact else INTERACTION_CACHE_SCHEMA,
         "train_examples": len(train_dataset),
         "new_train_examples": len(new_train_dataset),
         "rehearsal_examples": rehearsal_examples,
@@ -476,7 +629,9 @@ def train_structured_policy(
             str(rehearsal_prepared_dir) if rehearsal_prepared_dir is not None else None
         ),
         "rehearsal_cache_dir": (
-            str(rehearsal_cache_dir) if rehearsal_cache_dir is not None else None
+            str(resolved_rehearsal_cache_dir)
+            if resolved_rehearsal_cache_dir is not None
+            else None
         ),
         "continued_from_structured_head": continued_from_structured_head,
         "validation_examples": len(validation_dataset),
@@ -530,8 +685,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Train a fast structured sidecar and retain Qwen as the base policy."
     )
     parser.add_argument("--source-checkpoint", type=Path, required=True)
-    parser.add_argument("--prepared-dir", type=Path, required=True)
-    parser.add_argument("--cache-dir", type=Path, required=True)
+    parser.add_argument("--prepared-dir", type=Path)
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--compact-cache-dir", type=Path)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=128)
@@ -548,7 +704,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--blend-weight", type=float, default=0.5)
     parser.add_argument("--rehearsal-prepared-dir", type=Path)
     parser.add_argument("--rehearsal-cache-dir", type=Path)
+    parser.add_argument("--rehearsal-compact-cache-dir", type=Path)
     parser.add_argument("--rehearsal-ratio", type=float, default=0.0)
+    parser.add_argument("--max-cached-shards", type=int, default=2)
+    parser.add_argument("--shard-window", type=int, default=1)
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument(
         "--device", dest="device_name", choices=("auto", "cpu", "cuda"), default="auto"
@@ -564,6 +723,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         source_checkpoint=args.source_checkpoint,
         prepared_dir=args.prepared_dir,
         cache_dir=args.cache_dir,
+        compact_cache_dir=args.compact_cache_dir,
         output_dir=args.output_dir,
         epochs=args.epochs,
         batch_size=args.batch_size,
@@ -580,7 +740,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         blend_weight=args.blend_weight,
         rehearsal_prepared_dir=args.rehearsal_prepared_dir,
         rehearsal_cache_dir=args.rehearsal_cache_dir,
+        rehearsal_compact_cache_dir=args.rehearsal_compact_cache_dir,
         rehearsal_ratio=args.rehearsal_ratio,
+        max_cached_shards=args.max_cached_shards,
+        shard_window=args.shard_window,
         num_workers=args.num_workers,
         device_name=args.device_name,
         seed=args.seed,
