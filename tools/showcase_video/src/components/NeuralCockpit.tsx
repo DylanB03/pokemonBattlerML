@@ -7,28 +7,39 @@ import type {
 } from "../types";
 
 export const FONTS = {
-  sans: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-  mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
+  sans: '"Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  mono: '"Geist Mono", ui-monospace, SFMono-Regular, monospace',
 };
 
 /**
- * Calm, matte warm-slate studio palette — easy on the eyes next to
- * Pokémon Showdown's bright daylight stage, with zero neon glow.
+ * Vercel Light Theme foundation palette — monochrome-first neutral surfaces
+ * with 1px structural hairlines and restrained semantic data accents.
  */
 export const COLORS = {
-  bg: "#14161b",
-  surface: "#1c1f26",
-  inset: "#161920",
-  border: "#2a2f3a",
-  borderSubtle: "rgba(255, 255, 255, 0.06)",
-  text: "#eceff4",
-  textSecondary: "#a7b0bf",
-  textMuted: "#737d8f",
-  blue: "#7aa4de",
-  periwinkle: "#a29bd6",
-  sage: "#74be99",
-  sand: "#deb178",
-  coral: "#d7838c",
+  bg: "#FFFFFF",
+  surface: "#FAFAFA",
+  track: "#EFEFEF",
+  cellBase: "#F5F5F5",
+  border: "#EAEAEA",
+  borderSubtle: "#F2F2F2",
+  borderStrong: "#D4D4D4",
+  text: "#171717",
+  textSecondary: "#4D4D4D",
+  textMuted: "#666666",
+  barInactive: "#D4D4D4",
+  barMid: "#737373",
+  blue: "#0070F3",
+  blueSoft: "#93C5FD",
+  green: "#15803D",
+  greenBar: "#16A34A",
+  amber: "#D97706",
+  amberText: "#B45309",
+  red: "#DC2626",
+  redText: "#B91C1C",
+};
+
+export const TABULAR: React.CSSProperties = {
+  fontVariantNumeric: "tabular-nums",
 };
 
 export function lerp(a: number, b: number, t: number): number {
@@ -44,153 +55,259 @@ export function lerpArray(a: number[], b: number[], t: number): number[] {
   return out;
 }
 
-export function familyColor(family: "move" | "switch" | "tera"): string {
-  if (family === "tera") return COLORS.periwinkle;
-  if (family === "switch") return COLORS.sand;
-  return COLORS.blue;
-}
-
 export function familyLabel(family: "move" | "switch" | "tera"): string {
   if (family === "tera") return "Tera";
   if (family === "switch") return "Switch";
   return "Move";
 }
 
-export function hpColor(hp: number): string {
-  if (hp > 0.5) return COLORS.sage;
-  if (hp > 0.22) return COLORS.sand;
-  return COLORS.coral;
+export function familyTextColor(family: "move" | "switch" | "tera"): string {
+  if (family === "tera") return COLORS.blue;
+  if (family === "switch") return COLORS.amberText;
+  return COLORS.textMuted;
 }
 
-const LAYER_LABELS = [
-  "Spatial 1",
-  "Spatial 2",
-  "Spatial 3",
-  "Spatial 4",
-  "Memory 1",
-  "Memory 2",
-  "Memory 3",
-  "Memory 4",
-  "Memory 5",
-  "Memory 6",
+export function hpColor(hp: number): string {
+  if (hp > 0.5) return COLORS.greenBar;
+  if (hp > 0.22) return COLORS.amber;
+  return COLORS.red;
+}
+
+const LAYER_IDS = [
+  "SP-1",
+  "SP-2",
+  "SP-3",
+  "SP-4",
+  "TM-1",
+  "TM-2",
+  "TM-3",
+  "TM-4",
+  "TM-5",
+  "TM-6",
 ];
 
 /**
- * 10-layer x 32-channel matte activation heatmap driven by real GELU FFN activations.
+ * 10-layer x 32-channel square GELU FFN activation matrix + shared-scale energy lane.
  */
 export const LayerActivationGrid: React.FC<{
   step: TelemetryStep;
   nextStep: TelemetryStep;
   blend: number;
+  maxEnergy: number;
   width: number;
   height: number;
-}> = ({ step, nextStep, blend, width, height }) => {
+}> = ({ step, nextStep, blend, maxEnergy, width, height }) => {
   const layers = step.layer_activations.length;
   const cols = step.layer_activations[0]?.length || 32;
-  const labelW = 68;
-  const energyW = 46;
-  const gridW = width - labelW - energyW - 12;
-  const svgH = height - 28;
-  const rowH = Math.floor(svgH / Math.max(1, layers));
+
+  const headerH = 26;
+  const svgH = Math.max(120, height - headerH);
+  const colHeaderH = 18;
+  const splitGap = 12;
+  const labelW = 46;
+  const energyBarW = 64;
+  const energyValW = 34;
+  const gapAfterLabel = 10;
+  const gapBeforeEnergy = 14;
+  const gapBeforeVal = 6;
+  const gridX = labelW + gapAfterLabel;
+  const gridW =
+    width - gridX - gapBeforeEnergy - energyBarW - gapBeforeVal - energyValW;
+  const energyX = gridX + gridW + gapBeforeEnergy;
   const cellW = gridW / cols;
+  const availRowH = svgH - colHeaderH - splitGap;
+  const rowH = availRowH / Math.max(1, layers);
+  const scaleMax = Math.max(50, Math.ceil(maxEnergy / 20) * 20);
 
   return (
     <div style={{ width, height, display: "flex", flexDirection: "column" }}>
       <div
         style={{
+          height: headerH,
           display: "flex",
           justifyContent: "space-between",
           alignItems: "baseline",
-          marginBottom: 8,
         }}
       >
         <span
           style={{
-            fontSize: 13,
-            fontWeight: 600,
+            fontSize: 14,
+            fontWeight: 500,
+            letterSpacing: "-0.02em",
             color: COLORS.text,
             fontFamily: FONTS.sans,
           }}
         >
-          Layer Activations
+          Layer activations
         </span>
-        <span
+        <div
           style={{
-            fontSize: 11,
+            display: "flex",
+            alignItems: "center",
+            gap: 14,
+            fontSize: 11.5,
             color: COLORS.textMuted,
-            fontFamily: FONTS.sans,
           }}
         >
-          4 spatial entity layers · 6 temporal memory layers
-        </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                background: COLORS.blue,
+                display: "inline-block",
+              }}
+            />
+            Spatial (4)
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                background: COLORS.text,
+                display: "inline-block",
+              }}
+            />
+            Temporal (6)
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                background: "rgba(180, 83, 9, 0.58)",
+                display: "inline-block",
+              }}
+            />
+            Negative
+          </span>
+        </div>
       </div>
 
       <svg width={width} height={svgH} style={{ display: "block" }}>
+        {/* Column headers */}
+        <text
+          x={0}
+          y={11}
+          fill={COLORS.textMuted}
+          fontSize={10.5}
+          fontWeight={500}
+          fontFamily={FONTS.sans}
+        >
+          Layer
+        </text>
+        <text
+          x={gridX}
+          y={11}
+          fill={COLORS.textMuted}
+          fontSize={10.5}
+          fontWeight={500}
+          fontFamily={FONTS.sans}
+        >
+          32 GELU FFN channels
+        </text>
+        <text
+          x={width}
+          y={11}
+          fill={COLORS.textMuted}
+          fontSize={10.5}
+          fontWeight={500}
+          fontFamily={FONTS.sans}
+          textAnchor="end"
+        >
+          Norm (0–{scaleMax})
+        </text>
+
+        {/* Horizontal hairline separating spatial and temporal blocks */}
+        <line
+          x1={0}
+          y1={colHeaderH + 4 * rowH + splitGap / 2}
+          x2={width}
+          y2={colHeaderH + 4 * rowH + splitGap / 2}
+          stroke={COLORS.border}
+          strokeWidth={1}
+        />
+
         {step.layer_activations.map((row, rIdx) => {
           const nextRow = nextStep.layer_activations[rIdx] || row;
           const isTemporal = rIdx >= 4;
-          const y = rIdx * rowH;
+          const y = colHeaderH + rIdx * rowH + (isTemporal ? splitGap : 0);
+          const cellPadY = 2.5;
+          const cellH = Math.max(6, rowH - cellPadY * 2);
           const energy = lerp(
-            step.layer_energies[rIdx] || 10,
-            nextStep.layer_energies[rIdx] || 10,
+            step.layer_energies[rIdx] || 0,
+            nextStep.layer_energies[rIdx] || 0,
             blend
           );
-          const energyFrac = Math.min(1, energy / 46);
+          const energyFrac = Math.max(0, Math.min(1, energy / scaleMax));
+          const barH = Math.max(6, Math.round(cellH * 0.48));
+          const barY = y + (rowH - barH) / 2;
+
           return (
             <g key={rIdx}>
               <text
                 x={0}
-                y={y + rowH * 0.68}
-                fill={COLORS.textSecondary}
+                y={y + rowH * 0.66}
+                fill={isTemporal ? COLORS.text : COLORS.blue}
                 fontSize={11}
                 fontWeight={500}
-                fontFamily={FONTS.sans}
+                fontFamily={FONTS.mono}
               >
-                {LAYER_LABELS[rIdx] || `Layer ${rIdx + 1}`}
+                {LAYER_IDS[rIdx] || `L-${rIdx + 1}`}
               </text>
+
               {row.map((val, cIdx) => {
                 const v = lerp(val, nextRow[cIdx] ?? val, blend);
                 const mag = Math.min(1, Math.abs(v));
                 const positive = v >= 0;
-                // Gentle desaturated slate-blue (spatial) and dusty periwinkle/sand (temporal)
-                const rgb = isTemporal
-                  ? positive
-                    ? "162, 155, 214"
-                    : "215, 131, 140"
-                  : positive
-                  ? "122, 164, 222"
-                  : "116, 190, 153";
-                const alpha = 0.08 + mag * 0.78;
+                const fill =
+                  mag < 0.03
+                    ? COLORS.cellBase
+                    : !positive
+                    ? `rgba(180, 83, 9, ${(0.12 + mag * 0.58).toFixed(3)})`
+                    : isTemporal
+                    ? `rgba(23, 23, 23, ${(0.08 + mag * 0.78).toFixed(3)})`
+                    : `rgba(0, 112, 243, ${(0.08 + mag * 0.72).toFixed(3)})`;
                 return (
                   <rect
                     key={cIdx}
-                    x={labelW + cIdx * cellW + 1.5}
-                    y={y + 2.5}
-                    width={Math.max(3, cellW - 3)}
-                    height={Math.max(5, rowH - 5)}
-                    rx={3.5}
-                    fill={`rgba(${rgb}, ${alpha.toFixed(3)})`}
+                    x={gridX + cIdx * cellW + 1}
+                    y={y + cellPadY}
+                    width={Math.max(3, cellW - 2)}
+                    height={cellH}
+                    fill={fill}
                   />
                 );
               })}
-              {/* Quiet layer magnitude bar */}
+
+              {/* Shared-scale square layer norm bar */}
               <rect
-                x={labelW + gridW + 8}
-                y={y + rowH * 0.3}
-                width={energyW - 8}
-                height={Math.max(4, rowH * 0.4)}
-                rx={2.5}
-                fill="rgba(255,255,255,0.06)"
+                x={energyX}
+                y={barY}
+                width={energyBarW}
+                height={barH}
+                fill={COLORS.track}
               />
               <rect
-                x={labelW + gridW + 8}
-                y={y + rowH * 0.3}
-                width={(energyW - 8) * energyFrac}
-                height={Math.max(4, rowH * 0.4)}
-                rx={2.5}
-                fill={isTemporal ? COLORS.periwinkle : COLORS.blue}
-                fillOpacity={0.75}
+                x={energyX}
+                y={barY}
+                width={Math.max(1, energyBarW * energyFrac)}
+                height={barH}
+                fill={isTemporal ? COLORS.text : COLORS.blue}
               />
+              <text
+                x={width}
+                y={y + rowH * 0.66}
+                fill={COLORS.textSecondary}
+                fontSize={11}
+                fontWeight={400}
+                fontFamily={FONTS.sans}
+                textAnchor="end"
+                style={TABULAR}
+              >
+                {energy.toFixed(0)}
+              </text>
             </g>
           );
         })}
@@ -200,7 +317,7 @@ export const LayerActivationGrid: React.FC<{
 };
 
 /**
- * Clean Spatial Attention Focus panel (top attended Pokémon + soft 27x27 matrix).
+ * Spatial Entity Attention: shared-lane square bars + crisp square 27x27 matrix.
  */
 export const SpatialAttentionPanel: React.FC<{
   step: TelemetryStep;
@@ -208,14 +325,8 @@ export const SpatialAttentionPanel: React.FC<{
   blend: number;
   width: number;
   height: number;
-}> = ({ step, nextStep, blend, width, height }) => {
-  const matSize = Math.min(height - 34, 210);
-  const cell = matSize / 27;
-  const attnNorm = lerpArray(
-    step.spatial_entity_attn_norm,
-    nextStep.spatial_entity_attn_norm,
-    blend
-  );
+  stacked?: boolean;
+}> = ({ step, nextStep, blend, width, height, stacked = false }) => {
   const attnRaw = lerpArray(
     step.spatial_entity_attn_raw,
     nextStep.spatial_entity_attn_raw,
@@ -225,7 +336,6 @@ export const SpatialAttentionPanel: React.FC<{
   const entities: {
     label: string;
     side: "P" | "O";
-    norm: number;
     raw: number;
     active: boolean;
   }[] = [];
@@ -235,7 +345,6 @@ export const SpatialAttentionPanel: React.FC<{
       entities.push({
         label: mon.species,
         side: "P",
-        norm: attnNorm[i] ?? 0,
         raw: attnRaw[i] ?? 0,
         active: mon.active,
       });
@@ -247,181 +356,326 @@ export const SpatialAttentionPanel: React.FC<{
       entities.push({
         label: mon.species,
         side: "O",
-        norm: attnNorm[6 + i] ?? 0,
         raw: attnRaw[6 + i] ?? 0,
         active: mon.active,
       });
     }
   }
   const topEntities = [...entities].sort((a, b) => b.raw - a.raw).slice(0, 6);
+  const maxRaw = Math.max(0.05, ...topEntities.map((e) => e.raw));
+
+  const matSize = stacked
+    ? Math.min(200, width - 20)
+    : Math.min(height - 54, 198);
+  const cell = matSize / 27;
 
   return (
     <div style={{ width, height, display: "flex", flexDirection: "column" }}>
       <div
         style={{
+          height: 26,
           display: "flex",
           justifyContent: "space-between",
           alignItems: "baseline",
-          marginBottom: 10,
         }}
       >
-        <span style={{ fontSize: 13, fontWeight: 600, color: COLORS.text }}>
-          Entity Attention
+        <span
+          style={{
+            fontSize: 14,
+            fontWeight: 500,
+            letterSpacing: "-0.02em",
+            color: COLORS.text,
+          }}
+        >
+          Entity attention
         </span>
-        <span style={{ fontSize: 11, color: COLORS.textMuted }}>
-          Layer 4 focus · 27×27 map
+        <span style={{ fontSize: 11.5, color: COLORS.textMuted }}>
+          Layer 4 · 27×27 map
         </span>
       </div>
 
-      <div style={{ display: "flex", gap: 18, alignItems: "center", flex: 1 }}>
+      <div
+        style={{
+          flex: 1,
+          display: "flex",
+          flexDirection: stacked ? "column" : "row",
+          gap: stacked ? 14 : 18,
+          alignItems: stacked ? "stretch" : "flex-start",
+          marginTop: 6,
+          minHeight: 0,
+        }}
+      >
+        {/* Shared-lane horizontal bar layout */}
         <div
           style={{
             flex: 1,
             display: "flex",
             flexDirection: "column",
-            gap: 10,
+            minWidth: 0,
           }}
         >
-          {topEntities.map((ent, idx) => {
-            const barColor = ent.side === "O" ? COLORS.coral : COLORS.blue;
-            return (
-              <div
-                key={`${ent.side}-${ent.label}-${idx}`}
-                style={{ display: "flex", flexDirection: "column", gap: 4 }}
-              >
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "8px 94px 1fr 40px",
+              columnGap: 8,
+              alignItems: "baseline",
+              paddingBottom: 6,
+              borderBottom: `1px solid ${COLORS.border}`,
+              fontSize: 10.5,
+              fontWeight: 500,
+              color: COLORS.textMuted,
+            }}
+          >
+            <span />
+            <span>Entity</span>
+            <span>Share</span>
+            <span style={{ textAlign: "right" }}>Weight</span>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              marginTop: 2,
+            }}
+          >
+            {topEntities.map((ent, idx) => {
+              const sideColor = ent.side === "O" ? COLORS.red : COLORS.blue;
+              const frac = Math.max(0.02, ent.raw / maxRaw);
+              return (
                 <div
+                  key={`${ent.side}-${ent.label}-${idx}`}
                   style={{
-                    display: "flex",
-                    justifyContent: "space-between",
+                    display: "grid",
+                    gridTemplateColumns: "8px 94px 1fr 40px",
+                    columnGap: 8,
                     alignItems: "center",
-                    fontSize: 12,
+                    height: stacked ? 28 : 38,
+                    borderBottom:
+                      idx < topEntities.length - 1
+                        ? `1px solid ${COLORS.borderSubtle}`
+                        : "none",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                    <span
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      background: sideColor,
+                      display: "inline-block",
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: ent.active ? 600 : 400,
+                      color: ent.active ? COLORS.text : COLORS.textSecondary,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {ent.label}
+                  </span>
+                  <div
+                    style={{
+                      height: 7,
+                      background: COLORS.track,
+                      width: "100%",
+                    }}
+                  >
+                    <div
                       style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: "50%",
-                        background: barColor,
-                        flexShrink: 0,
+                        width: `${frac * 100}%`,
+                        height: "100%",
+                        background: ent.active ? COLORS.text : COLORS.barMid,
                       }}
                     />
-                    <span
-                      style={{
-                        fontWeight: ent.active ? 700 : 500,
-                        color: ent.active ? COLORS.text : COLORS.textSecondary,
-                      }}
-                    >
-                      {ent.label}
-                    </span>
                   </div>
                   <span
                     style={{
-                      fontFamily: FONTS.mono,
-                      fontSize: 11,
-                      color: COLORS.textMuted,
+                      ...TABULAR,
+                      fontSize: 11.5,
+                      fontWeight: ent.active ? 500 : 400,
+                      color: ent.active ? COLORS.text : COLORS.textSecondary,
+                      textAlign: "right",
                     }}
                   >
                     {(ent.raw * 100).toFixed(1)}%
                   </span>
                 </div>
-                <div
-                  style={{
-                    height: 6,
-                    borderRadius: 99,
-                    background: "rgba(255,255,255,0.06)",
-                    overflow: "hidden",
-                  }}
-                >
-                  <div
-                    style={{
-                      width: `${Math.max(5, ent.norm * 100)}%`,
-                      height: "100%",
-                      borderRadius: 99,
-                      background: barColor,
-                      opacity: 0.85,
-                    }}
-                  />
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              gap: 14,
+              marginTop: 10,
+              fontSize: 11,
+              color: COLORS.textMuted,
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  background: COLORS.blue,
+                  display: "inline-block",
+                }}
+              />
+              Player
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  background: COLORS.red,
+                  display: "inline-block",
+                }}
+              />
+              Opponent
+            </span>
+          </div>
         </div>
 
-        {/* Soft muted 27x27 attention grid */}
-        <svg
-          width={matSize}
-          height={matSize}
+        {/* Crisp square 27x27 self-attention matrix */}
+        <div
           style={{
-            borderRadius: 8,
-            border: `1px solid ${COLORS.border}`,
-            background: COLORS.inset,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: stacked ? "center" : "flex-start",
             flexShrink: 0,
+            paddingTop: stacked ? 0 : 12,
           }}
         >
-          {step.spatial_attn_matrix.map((row, r) =>
-            row.map((val, c) => {
-              const alpha = Math.min(0.92, val * 4.2);
-              if (alpha < 0.05) return null;
-              const isActionRow = r === 14 + step.chosen_action_id;
-              return (
-                <rect
-                  key={`${r}-${c}`}
-                  x={c * cell}
-                  y={r * cell}
-                  width={cell + 0.35}
-                  height={cell + 0.35}
-                  fill={
-                    isActionRow
-                      ? `rgba(222, 177, 120, ${Math.min(0.95, alpha * 1.25).toFixed(2)})`
-                      : `rgba(122, 164, 222, ${alpha.toFixed(2)})`
-                  }
-                />
-              );
-            })
-          )}
-        </svg>
+          <svg
+            width={matSize}
+            height={matSize}
+            style={{
+              border: `1px solid ${COLORS.border}`,
+              background: COLORS.surface,
+              display: "block",
+            }}
+          >
+            {step.spatial_attn_matrix.map((row, r) =>
+              row.map((val, c) => {
+                const alpha = Math.min(0.92, val * 4.4);
+                if (alpha < 0.05) return null;
+                const isActionRow = r === 14 + step.chosen_action_id;
+                return (
+                  <rect
+                    key={`${r}-${c}`}
+                    x={c * cell}
+                    y={r * cell}
+                    width={cell + 0.3}
+                    height={cell + 0.3}
+                    fill={
+                      isActionRow
+                        ? `rgba(0, 112, 243, ${Math.min(0.95, alpha * 1.25).toFixed(2)})`
+                        : `rgba(23, 23, 23, ${alpha.toFixed(2)})`
+                    }
+                  />
+                );
+              })
+            )}
+          </svg>
+          <div
+            style={{
+              display: "flex",
+              gap: 12,
+              marginTop: 8,
+              fontSize: 11,
+              color: COLORS.textMuted,
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  background: COLORS.blue,
+                  display: "inline-block",
+                }}
+              />
+              Action row
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  background: COLORS.text,
+                  display: "inline-block",
+                }}
+              />
+              Entity weights
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   );
 };
 
 /**
- * Combined Temporal RoPE Turn Memory + 51-Bin Win Distribution (bottom-right card).
+ * Combined Temporal RoPE Turn Memory (square bars) + 51-Bin Win Distribution.
  */
 export const MemoryAndCriticPanel: React.FC<{
   step: TelemetryStep;
   nextStep: TelemetryStep;
   blend: number;
   totalSteps: number;
+  maxTurn: number;
+  gammas: number[];
   width: number;
   height: number;
-}> = ({ step, nextStep, blend, totalSteps, width, height }) => {
-  const memH = Math.floor(height * 0.41);
-  const distH = Math.floor(height * 0.38);
+}> = ({ step, nextStep, blend, totalSteps, maxTurn, gammas, width, height }) => {
+  const halfH = Math.floor((height - 16) / 2);
+  const memSvgH = Math.max(76, halfH - 26);
+  const distSvgH = Math.max(76, halfH - 26);
 
-  const barW = (width - 4) / Math.max(1, totalSteps);
+  const memTopPad = 16;
+  const memBotPad = 18;
+  const memPlotH = memSvgH - memTopPad - memBotPad;
+  const barSlotW = width / Math.max(1, totalSteps);
   const peak = step.temporal_attn_peak;
   const mean = step.temporal_attn_mean;
+  const curCenterX = (step.step_index + 0.5) * barSlotW;
+  const curAnchor: "start" | "middle" | "end" =
+    curCenterX < 18 ? "start" : curCenterX > width - 18 ? "end" : "middle";
+  const curLabelX =
+    curAnchor === "start" ? 1 : curAnchor === "end" ? width - 1 : curCenterX;
 
   const binsLong = lerpArray(step.v_bins_long, nextStep.v_bins_long, blend);
   const binsShort = lerpArray(step.v_bins_short, nextStep.v_bins_short, blend);
   const maxBin = Math.max(0.08, ...binsLong, ...binsShort);
-  const binW = width / binsLong.length;
+  const binW = width / Math.max(1, binsLong.length);
+  const distTopPad = 16;
+  const distBotPad = 18;
+  const distPlotH = distSvgH - distTopPad - distBotPad;
+  const distBaseY = distTopPad + distPlotH;
 
-  const toAreaPath = (bins: number[], h: number) => {
+  const gammaShort = gammas[0] ?? 0.9;
+  const gammaLong = gammas[gammas.length - 1] ?? 0.999;
+
+  const toAreaPath = (bins: number[]) => {
     const pts = bins.map((v, i) => {
       const x = (i + 0.5) * binW;
-      const y = h - (v / maxBin) * (h - 10);
+      const y = distBaseY - (v / maxBin) * (distPlotH - 4);
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     });
-    return `M 0,${h} L ${pts.join(" L ")} L ${width},${h} Z`;
+    return `M 0,${distBaseY} L ${pts.join(" L ")} L ${width},${distBaseY} Z`;
   };
-  const toLinePath = (bins: number[], h: number) => {
+
+  const toLinePath = (bins: number[]) => {
     const pts = bins.map((v, i) => {
       const x = (i + 0.5) * binW;
-      const y = h - (v / maxBin) * (h - 10);
+      const y = distBaseY - (v / maxBin) * (distPlotH - 4);
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     });
     return `M ${pts.join(" L ")}`;
@@ -441,160 +695,297 @@ export const MemoryAndCriticPanel: React.FC<{
       <div>
         <div
           style={{
+            height: 22,
             display: "flex",
             justifyContent: "space-between",
             alignItems: "baseline",
-            marginBottom: 6,
+            marginBottom: 4,
           }}
         >
-          <span style={{ fontSize: 13, fontWeight: 600, color: COLORS.text }}>
-            Battle Memory
+          <span
+            style={{
+              fontSize: 14,
+              fontWeight: 500,
+              letterSpacing: "-0.02em",
+              color: COLORS.text,
+            }}
+          >
+            Battle memory
           </span>
-          <span style={{ fontSize: 11, color: COLORS.textMuted }}>
-            Attention over past turns
-          </span>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              fontSize: 11,
+              color: COLORS.textMuted,
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  background: COLORS.borderStrong,
+                  display: "inline-block",
+                }}
+              />
+              Peak
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  background: COLORS.textSecondary,
+                  display: "inline-block",
+                }}
+              />
+              Mean
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  background: COLORS.blue,
+                  display: "inline-block",
+                }}
+              />
+              Current
+            </span>
+          </div>
         </div>
-        <svg
-          width={width}
-          height={memH}
-          style={{
-            background: COLORS.inset,
-            borderRadius: 8,
-            border: `1px solid ${COLORS.borderSubtle}`,
-            display: "block",
-          }}
-        >
+
+        <svg width={width} height={memSvgH} style={{ display: "block" }}>
+          {/* Subtle 50% gridline and 0% baseline */}
+          <line
+            x1={0}
+            y1={memTopPad + memPlotH * 0.5}
+            x2={width}
+            y2={memTopPad + memPlotH * 0.5}
+            stroke={COLORS.borderSubtle}
+            strokeWidth={1}
+          />
+          {/* Dashed vertical marker centered on current turn bar, behind data marks */}
+          <line
+            x1={curCenterX}
+            y1={memTopPad}
+            x2={curCenterX}
+            y2={memTopPad + memPlotH}
+            stroke={COLORS.textMuted}
+            strokeWidth={1}
+            strokeDasharray="3 3"
+          />
+          <text
+            x={curLabelX}
+            y={11}
+            fill={COLORS.text}
+            fontSize={10.5}
+            fontWeight={500}
+            fontFamily={FONTS.mono}
+            textAnchor={curAnchor}
+          >
+            T{step.showdown_turn}
+          </text>
+
           {Array.from({ length: totalSteps }).map((_, idx) => {
             const isPast = idx <= step.step_index;
             const isCurrent = idx === step.step_index;
             const peakW = isPast ? peak[idx] || 0 : 0;
             const meanW = isPast ? mean[idx] || 0 : 0;
-            const plotH = memH - 18;
-            const hPeak = Math.max(isPast ? 4 : 2, peakW * plotH);
-            const hMean = Math.max(0, meanW * plotH);
-            const x = 2 + idx * barW;
+            const hPeak = isPast ? Math.max(3, peakW * memPlotH) : 2;
+            const hMean = isPast ? Math.max(0, meanW * memPlotH) : 0;
+            const x = idx * barSlotW + 1.5;
+            const w = Math.max(3, barSlotW - 3);
+            const baseY = memTopPad + memPlotH;
             return (
               <g key={idx}>
                 <rect
-                  x={x + 1.5}
-                  y={plotH - hPeak + 4}
-                  width={Math.max(3, barW - 3)}
+                  x={x}
+                  y={baseY - hPeak}
+                  width={w}
                   height={hPeak}
-                  rx={2.5}
                   fill={
                     !isPast
-                      ? "rgba(255,255,255,0.04)"
+                      ? COLORS.border
                       : isCurrent
-                      ? COLORS.blue
-                      : `rgba(162,155,214,${(0.22 + peakW * 0.65).toFixed(2)})`
+                      ? COLORS.blueSoft
+                      : COLORS.borderStrong
                   }
                 />
-                {isPast && hMean > 2 && (
+                {isPast && hMean > 1 && (
                   <rect
-                    x={x + 1.5}
-                    y={plotH - hMean + 4}
-                    width={Math.max(3, barW - 3)}
+                    x={x}
+                    y={baseY - hMean}
+                    width={w}
                     height={hMean}
-                    rx={2.5}
-                    fill={isCurrent ? COLORS.text : COLORS.periwinkle}
-                    fillOpacity={0.85}
+                    fill={isCurrent ? COLORS.blue : COLORS.textSecondary}
                   />
                 )}
               </g>
             );
           })}
+
+          <line
+            x1={0}
+            y1={memTopPad + memPlotH}
+            x2={width}
+            y2={memTopPad + memPlotH}
+            stroke={COLORS.borderStrong}
+            strokeWidth={1}
+          />
           <text
-            x={8}
-            y={memH - 4}
+            x={0}
+            y={memSvgH - 3}
             fill={COLORS.textMuted}
-            fontSize={10}
+            fontSize={10.5}
             fontFamily={FONTS.sans}
           >
             Turn 1
           </text>
           <text
-            x={width - 8}
-            y={memH - 4}
+            x={width}
+            y={memSvgH - 3}
             fill={COLORS.textMuted}
-            fontSize={10}
+            fontSize={10.5}
             fontFamily={FONTS.sans}
             textAnchor="end"
           >
-            Turn {step.showdown_turn}
+            Turn {maxTurn}
           </text>
         </svg>
       </div>
+
+      {/* Hairline separator */}
+      <div style={{ borderTop: `1px solid ${COLORS.border}`, margin: "4px 0" }} />
 
       {/* Bottom: 51-Bin Win Distribution */}
       <div>
         <div
           style={{
+            height: 22,
             display: "flex",
             justifyContent: "space-between",
             alignItems: "baseline",
-            marginBottom: 6,
+            marginBottom: 4,
           }}
         >
-          <span style={{ fontSize: 13, fontWeight: 600, color: COLORS.text }}>
-            Value Distribution
+          <span
+            style={{
+              fontSize: 14,
+              fontWeight: 500,
+              letterSpacing: "-0.02em",
+              color: COLORS.text,
+            }}
+          >
+            Value distribution
           </span>
-          <span style={{ fontSize: 11, color: COLORS.textMuted }}>
-            <span style={{ color: COLORS.blue }}>● Long-term</span>{" "}
-            <span style={{ color: COLORS.sand, marginLeft: 8 }}>
-              ⋯ Short-term
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              fontSize: 11,
+              color: COLORS.textMuted,
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  background: COLORS.text,
+                  display: "inline-block",
+                }}
+              />
+              Long horizon (γ={gammaLong})
             </span>
-          </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span
+                style={{
+                  width: 12,
+                  height: 0,
+                  borderTop: `1.5px dashed ${COLORS.amber}`,
+                  display: "inline-block",
+                }}
+              />
+              Short (γ={gammaShort})
+            </span>
+          </div>
         </div>
-        <svg
-          width={width}
-          height={distH}
-          style={{
-            background: COLORS.inset,
-            borderRadius: 8,
-            border: `1px solid ${COLORS.borderSubtle}`,
-            display: "block",
-          }}
-        >
+
+        <svg width={width} height={distSvgH} style={{ display: "block" }}>
+          <rect
+            x={0}
+            y={distTopPad}
+            width={width}
+            height={distPlotH}
+            fill={COLORS.surface}
+          />
           <line
             x1={width / 2}
-            y1={0}
+            y1={distTopPad}
             x2={width / 2}
-            y2={distH}
-            stroke="rgba(255,255,255,0.1)"
+            y2={distBaseY}
+            stroke={COLORS.textMuted}
+            strokeOpacity={0.45}
+            strokeWidth={1}
             strokeDasharray="3 3"
           />
-          <path d={toAreaPath(binsLong, distH)} fill="rgba(122,164,222,0.22)" />
+          <text
+            x={width / 2}
+            y={11}
+            fill={COLORS.textMuted}
+            fontSize={10.5}
+            fontFamily={FONTS.sans}
+            textAnchor="middle"
+            style={TABULAR}
+          >
+            50%
+          </text>
+
+          <path d={toAreaPath(binsLong)} fill="rgba(23, 23, 23, 0.08)" />
           <path
-            d={toLinePath(binsLong, distH)}
+            d={toLinePath(binsLong)}
             fill="none"
-            stroke={COLORS.blue}
-            strokeWidth={2}
+            stroke={COLORS.text}
+            strokeWidth={1.75}
           />
           <path
-            d={toLinePath(binsShort, distH)}
+            d={toLinePath(binsShort)}
             fill="none"
-            stroke={COLORS.sand}
-            strokeWidth={1.6}
+            stroke={COLORS.amber}
+            strokeWidth={1.5}
             strokeDasharray="4 3"
           />
+
+          <line
+            x1={0}
+            y1={distBaseY}
+            x2={width}
+            y2={distBaseY}
+            stroke={COLORS.borderStrong}
+            strokeWidth={1}
+          />
           <text
-            x={8}
-            y={15}
-            fill={COLORS.coral}
-            fontSize={10}
+            x={0}
+            y={distSvgH - 3}
+            fill={COLORS.textMuted}
+            fontSize={10.5}
             fontFamily={FONTS.sans}
           >
-            Loss
+            0% (Loss)
           </text>
           <text
-            x={width - 8}
-            y={15}
-            fill={COLORS.sage}
-            fontSize={10}
+            x={width}
+            y={distSvgH - 3}
+            fill={COLORS.textMuted}
+            fontSize={10.5}
             fontFamily={FONTS.sans}
             textAnchor="end"
           >
-            Win
+            100% (Win)
           </text>
         </svg>
       </div>
@@ -603,7 +994,7 @@ export const MemoryAndCriticPanel: React.FC<{
 };
 
 /**
- * Right-top card: Decision distribution + calm Win Probability & Trajectory.
+ * Right-top ruled section: Decision distribution (shared horizontal lanes) + Win Trajectory.
  */
 export const DecisionAndWinCard: React.FC<{
   telemetry: TelemetryData;
@@ -614,217 +1005,372 @@ export const DecisionAndWinCard: React.FC<{
   height: number;
 }> = ({ telemetry, step, nextStep, blend, width, height }) => {
   const winProb = lerp(step.v_win_prob, nextStep.v_win_prob, blend);
-  const winColor =
-    winProb >= 0.55 ? COLORS.sage : winProb >= 0.28 ? COLORS.sand : COLORS.coral;
 
-  const sparkW = width - 32;
-  const sparkH = 62;
+  const padX = 22;
+  const sparkW = width - padX * 2;
+  const sparkH = Math.max(76, height - 294);
+  const labelLaneW = 34;
+  const plotLeft = labelLaneW;
+  const plotRight = sparkW - 6;
+  const plotW = Math.max(60, plotRight - plotLeft);
+  const plotTop = 8;
+  const plotBot = sparkH - 16;
+  const plotH = Math.max(30, plotBot - plotTop);
+
   const curve = telemetry.win_prob_curve;
   const xScale = (i: number) =>
-    (i / Math.max(1, curve.length - 1)) * (sparkW - 12) + 6;
-  const yScale = (v: number) => sparkH - 6 - v * (sparkH - 12);
+    plotLeft + (i / Math.max(1, curve.length - 1)) * plotW;
+  const yScale = (v: number) => plotBot - Math.max(0, Math.min(1, v)) * plotH;
 
-  const pts: string[] = [];
+  const linePts: string[] = [];
   for (let i = 0; i <= step.step_index && i < curve.length; i++) {
-    pts.push(`${xScale(i).toFixed(1)},${yScale(curve[i].v).toFixed(1)}`);
+    linePts.push(`${xScale(i).toFixed(1)},${yScale(curve[i].v).toFixed(1)}`);
   }
-  const curX = xScale(
-    step.step_index + blend * (nextStep.step_index - step.step_index)
-  );
+  const curIdx = step.step_index + blend * (nextStep.step_index - step.step_index);
+  const curX = xScale(curIdx);
   const curY = yScale(winProb);
-  pts.push(`${curX.toFixed(1)},${curY.toFixed(1)}`);
+  linePts.push(`${curX.toFixed(1)},${curY.toFixed(1)}`);
+
+  const areaPath =
+    linePts.length >= 2
+      ? `M ${plotLeft.toFixed(1)},${plotBot.toFixed(1)} L ${linePts.join(" L ")} L ${curX.toFixed(1)},${plotBot.toFixed(1)} Z`
+      : "";
+
+  const midY = yScale(0.5);
 
   return (
     <div
       style={{
         width,
         height,
-        padding: 16,
-        background: COLORS.surface,
-        border: `1px solid ${COLORS.border}`,
-        borderRadius: 12,
+        padding: `16px ${padX}px 14px ${padX}px`,
+        background: COLORS.bg,
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
-        gap: 10,
       }}
     >
-      {/* Top row: Turn decision + Win probability */}
+      {/* Top row: Turn decision left, Win estimate right */}
       <div
         style={{
           display: "flex",
           justifyContent: "space-between",
-          alignItems: "center",
+          alignItems: "flex-start",
+          gap: 12,
         }}
       >
-        <div>
-          <div style={{ fontSize: 12, color: COLORS.textMuted, fontWeight: 500 }}>
+        <div style={{ minWidth: 0 }}>
+          <div
+            style={{
+              fontSize: 12.5,
+              color: COLORS.textMuted,
+              fontWeight: 400,
+            }}
+          >
             Turn {step.showdown_turn} · {step.player_active} vs{" "}
             {step.opponent_active}
+            {step.forced_switch ? " · Forced switch" : ""}
           </div>
           <div
             style={{
-              fontSize: 21,
-              fontWeight: 700,
+              fontSize: 25,
+              fontWeight: 500,
+              letterSpacing: "-0.04em",
+              lineHeight: 1.15,
               color: COLORS.text,
-              marginTop: 2,
+              marginTop: 4,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
             }}
           >
             {step.chosen_label}
           </div>
         </div>
-        <div style={{ textAlign: "right" }}>
+
+        <div style={{ textAlign: "right", flexShrink: 0 }}>
           <div
             style={{
-              fontSize: 30,
-              fontWeight: 700,
-              fontFamily: FONTS.mono,
-              color: winColor,
+              ...TABULAR,
+              fontSize: 38,
+              fontWeight: 500,
+              letterSpacing: "-0.03em",
               lineHeight: 1,
+              color: COLORS.text,
+              fontFamily: FONTS.sans,
             }}
           >
             {(winProb * 100).toFixed(0)}%
           </div>
-          <div style={{ fontSize: 11, color: COLORS.textMuted, marginTop: 3 }}>
+          <div
+            style={{
+              ...TABULAR,
+              fontSize: 11.5,
+              color: COLORS.textMuted,
+              marginTop: 5,
+            }}
+          >
             Win estimate · {step.latency_ms.toFixed(0)} ms
           </div>
         </div>
       </div>
 
-      {/* Top 4 legal action bars */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {step.policy_cards.slice(0, 4).map((card) => {
-          const col = familyColor(card.family);
+      {/* Top 4 legal action bars — strict shared horizontal lanes */}
+      <div style={{ display: "flex", flexDirection: "column" }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "162px 46px 1fr 54px 52px",
+            columnGap: 10,
+            alignItems: "center",
+            paddingBottom: 6,
+            borderBottom: `1px solid ${COLORS.border}`,
+            fontSize: 11,
+            fontWeight: 500,
+            color: COLORS.textMuted,
+          }}
+        >
+          <span>Action</span>
+          <span>Type</span>
+          <span>Policy probability</span>
+          <span style={{ textAlign: "right" }}>Q win</span>
+          <span style={{ textAlign: "right" }}>Prob.</span>
+        </div>
+
+        {step.policy_cards.slice(0, 4).map((card, idx) => {
+          const isTeraChosen = card.chosen && card.family === "tera";
+          const barFill = card.chosen
+            ? isTeraChosen
+              ? COLORS.blue
+              : COLORS.text
+            : COLORS.barInactive;
           return (
             <div
               key={card.action_id}
               style={{
-                padding: "7px 10px",
-                borderRadius: 8,
-                background: card.chosen
-                  ? "rgba(255, 255, 255, 0.05)"
-                  : COLORS.inset,
-                border: card.chosen
-                  ? `1px solid ${col}66`
-                  : `1px solid ${COLORS.borderSubtle}`,
-                display: "flex",
-                flexDirection: "column",
-                gap: 5,
+                display: "grid",
+                gridTemplateColumns: "162px 46px 1fr 54px 52px",
+                columnGap: 10,
+                alignItems: "center",
+                height: 32,
+                borderBottom:
+                  idx < 3 ? `1px solid ${COLORS.borderSubtle}` : "none",
               }}
             >
-              <div
+              <span
                 style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      padding: "1px 7px",
-                      borderRadius: 99,
-                      background: `${col}22`,
-                      color: col,
-                    }}
-                  >
-                    {familyLabel(card.family)}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: card.chosen ? 700 : 500,
-                      color: card.chosen ? COLORS.text : COLORS.textSecondary,
-                    }}
-                  >
-                    {card.label}
-                  </span>
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 12,
-                    fontFamily: FONTS.mono,
-                    fontSize: 12,
-                  }}
-                >
-                  <span style={{ color: COLORS.textMuted, fontSize: 11 }}>
-                    Q {(card.q_win_prob * 100).toFixed(0)}%
-                  </span>
-                  <span
-                    style={{
-                      color: card.chosen ? COLORS.text : COLORS.textSecondary,
-                      fontWeight: card.chosen ? 700 : 500,
-                      width: 44,
-                      textAlign: "right",
-                    }}
-                  >
-                    {(card.prob * 100).toFixed(1)}%
-                  </span>
-                </div>
-              </div>
-              <div
-                style={{
-                  height: 5,
-                  borderRadius: 99,
-                  background: "rgba(255,255,255,0.06)",
+                  fontSize: 13,
+                  fontWeight: card.chosen ? 500 : 400,
+                  color: card.chosen ? COLORS.text : COLORS.textSecondary,
+                  whiteSpace: "nowrap",
                   overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {card.label}
+              </span>
+              <span
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: card.family === "move" ? 400 : 500,
+                  color: familyTextColor(card.family),
+                }}
+              >
+                {familyLabel(card.family)}
+              </span>
+              <div
+                style={{
+                  height: 8,
+                  width: "100%",
+                  background: COLORS.track,
                 }}
               >
                 <div
                   style={{
-                    width: `${Math.max(2, card.prob * 100)}%`,
+                    width: `${Math.max(1.5, card.prob * 100)}%`,
                     height: "100%",
-                    borderRadius: 99,
-                    background: col,
-                    opacity: card.chosen ? 0.95 : 0.55,
+                    background: barFill,
                   }}
                 />
               </div>
+              <span
+                style={{
+                  ...TABULAR,
+                  fontSize: 12,
+                  color: COLORS.textMuted,
+                  textAlign: "right",
+                }}
+              >
+                {(card.q_win_prob * 100).toFixed(0)}%
+              </span>
+              <span
+                style={{
+                  ...TABULAR,
+                  fontSize: 12.5,
+                  fontWeight: card.chosen ? 500 : 400,
+                  color: card.chosen ? COLORS.text : COLORS.textSecondary,
+                  textAlign: "right",
+                }}
+              >
+                {(card.prob * 100).toFixed(1)}%
+              </span>
             </div>
           );
         })}
       </div>
 
-      {/* Subtle comeback win-prob sparkline */}
-      <svg
-        width={sparkW}
-        height={sparkH}
-        style={{
-          background: COLORS.inset,
-          borderRadius: 8,
-          border: `1px solid ${COLORS.borderSubtle}`,
-          display: "block",
-        }}
-      >
-        <line
-          x1={0}
-          y1={sparkH / 2}
-          x2={sparkW}
-          y2={sparkH / 2}
-          stroke="rgba(255,255,255,0.08)"
-          strokeDasharray="3 3"
-        />
-        <polyline
-          points={pts.join(" ")}
-          fill="none"
-          stroke={winColor}
-          strokeWidth={2.2}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx={curX} cy={curY} r={4.5} fill={winColor} />
-      </svg>
+      {/* Win-probability trajectory over match */}
+      <div>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "baseline",
+            marginBottom: 4,
+          }}
+        >
+          <span
+            style={{
+              fontSize: 12,
+              fontWeight: 500,
+              color: COLORS.textSecondary,
+            }}
+          >
+            Win probability over match
+          </span>
+          <span style={{ fontSize: 11, color: COLORS.textMuted }}>
+            50% dashed reference
+          </span>
+        </div>
+
+        <svg width={sparkW} height={sparkH} style={{ display: "block" }}>
+          <rect
+            x={plotLeft}
+            y={plotTop}
+            width={plotW}
+            height={plotH}
+            fill={COLORS.surface}
+          />
+          {/* 100%, 50%, 0% reference rules */}
+          <line
+            x1={plotLeft}
+            y1={plotTop}
+            x2={plotRight}
+            y2={plotTop}
+            stroke={COLORS.border}
+            strokeWidth={1}
+          />
+          <line
+            x1={plotLeft}
+            y1={midY}
+            x2={plotRight}
+            y2={midY}
+            stroke={COLORS.borderStrong}
+            strokeWidth={1}
+            strokeDasharray="3 3"
+          />
+          <line
+            x1={plotLeft}
+            y1={plotBot}
+            x2={plotRight}
+            y2={plotBot}
+            stroke={COLORS.borderStrong}
+            strokeWidth={1}
+          />
+
+          {/* Y-axis labels in dedicated clear lane */}
+          <text
+            x={plotLeft - 6}
+            y={plotTop + 4}
+            fill={COLORS.textMuted}
+            fontSize={10}
+            fontFamily={FONTS.sans}
+            textAnchor="end"
+            style={TABULAR}
+          >
+            100%
+          </text>
+          <text
+            x={plotLeft - 6}
+            y={midY + 3.5}
+            fill={COLORS.textMuted}
+            fontSize={10}
+            fontFamily={FONTS.sans}
+            textAnchor="end"
+            style={TABULAR}
+          >
+            50%
+          </text>
+          <text
+            x={plotLeft - 6}
+            y={plotBot + 3}
+            fill={COLORS.textMuted}
+            fontSize={10}
+            fontFamily={FONTS.sans}
+            textAnchor="end"
+            style={TABULAR}
+          >
+            0%
+          </text>
+
+          {/* Dashed vertical cursor behind current point */}
+          <line
+            x1={curX}
+            y1={plotTop}
+            x2={curX}
+            y2={plotBot}
+            stroke={COLORS.borderStrong}
+            strokeWidth={1}
+            strokeDasharray="2 3"
+          />
+
+          {areaPath && <path d={areaPath} fill="rgba(23, 23, 23, 0.05)" />}
+          <polyline
+            points={linePts.join(" ")}
+            fill="none"
+            stroke={COLORS.text}
+            strokeWidth={1.8}
+            strokeLinejoin="miter"
+          />
+          {/* Point mark may be a circle */}
+          <circle
+            cx={curX}
+            cy={curY}
+            r={4}
+            fill={COLORS.blue}
+            stroke={COLORS.bg}
+            strokeWidth={1.5}
+          />
+
+          {/* X-axis endpoints */}
+          <text
+            x={plotLeft}
+            y={sparkH - 2}
+            fill={COLORS.textMuted}
+            fontSize={10}
+            fontFamily={FONTS.mono}
+          >
+            T1
+          </text>
+          <text
+            x={plotRight}
+            y={sparkH - 2}
+            fill={COLORS.textMuted}
+            fontSize={10}
+            fontFamily={FONTS.mono}
+            textAnchor="end"
+          >
+            T{telemetry.max_turn}
+          </text>
+        </svg>
+      </div>
     </div>
   );
 };
 
 /**
- * Right-bottom compact card: Your Team HP + Opponent Hidden-Set Reads side by side.
+ * Right-bottom ruled two-column table: Your team HP + Opponent set reads (zero pill capsules).
  */
 export const TeamsAndBeliefsCard: React.FC<{
   playerRoster: RosterMon[];
@@ -846,200 +1392,330 @@ export const TeamsAndBeliefsCard: React.FC<{
       style={{
         width,
         height,
-        padding: "14px 16px",
-        background: COLORS.surface,
-        border: `1px solid ${COLORS.border}`,
-        borderRadius: 12,
+        background: COLORS.bg,
         boxSizing: "border-box",
-        display: "grid",
-        gridTemplateColumns: "0.86fr 1.14fr",
-        gap: 16,
+        display: "flex",
+        flexDirection: "column",
       }}
     >
-      {/* Left: Your Team */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {/* Aligned 2-column roster & belief tables */}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "grid",
+          gridTemplateColumns: "294px 1fr",
+        }}
+      >
+        {/* Left: Your team */}
         <div
           style={{
+            padding: "13px 18px 8px 22px",
+            borderRight: `1px solid ${COLORS.border}`,
             display: "flex",
-            justifyContent: "space-between",
-            alignItems: "baseline",
-            marginBottom: 2,
+            flexDirection: "column",
           }}
         >
-          <span style={{ fontSize: 12.5, fontWeight: 600, color: COLORS.text }}>
-            Your Team
-          </span>
-          <span
+          <div
             style={{
-              fontSize: 11.5,
-              fontFamily: FONTS.mono,
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "baseline",
+              marginBottom: 8,
+            }}
+          >
+            <span
+              style={{
+                fontSize: 13.5,
+                fontWeight: 500,
+                letterSpacing: "-0.02em",
+                color: COLORS.text,
+              }}
+            >
+              Your team
+            </span>
+            <span
+              style={{
+                ...TABULAR,
+                fontSize: 12,
+                color: COLORS.textMuted,
+              }}
+            >
+              {playerAlive}/6 alive
+            </span>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "108px 1fr 34px",
+              columnGap: 10,
+              alignItems: "baseline",
+              paddingBottom: 5,
+              borderBottom: `1px solid ${COLORS.border}`,
+              fontSize: 10.5,
+              fontWeight: 500,
               color: COLORS.textMuted,
             }}
           >
-            {playerAlive}/6
-          </span>
-        </div>
-        {playerRoster.map((mon) => (
-          <div
-            key={mon.slot}
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 3,
-              opacity: mon.fainted ? 0.34 : 1,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                fontSize: 12,
-              }}
-            >
-              <span
-                style={{
-                  fontWeight: mon.active ? 700 : 500,
-                  color: mon.active ? COLORS.text : COLORS.textSecondary,
-                  textDecoration: mon.fainted ? "line-through" : "none",
-                }}
-              >
-                {mon.species}
-                {mon.terastallized ? ` · ${mon.tera_type}` : ""}
-              </span>
-              <span
-                style={{
-                  fontFamily: FONTS.mono,
-                  fontSize: 11,
-                  color: mon.fainted ? COLORS.coral : hpColor(mon.hp),
-                }}
-              >
-                {mon.fainted ? "KO" : `${Math.round(mon.hp * 100)}%`}
-              </span>
-            </div>
-            <div
-              style={{
-                height: 4,
-                borderRadius: 99,
-                background: "rgba(255,255,255,0.06)",
-                overflow: "hidden",
-              }}
-            >
-              <div
-                style={{
-                  width: `${mon.hp * 100}%`,
-                  height: "100%",
-                  borderRadius: 99,
-                  background: hpColor(mon.hp),
-                }}
-              />
-            </div>
+            <span>Pokémon</span>
+            <span>HP</span>
+            <span style={{ textAlign: "right" }}>Rem.</span>
           </div>
-        ))}
-      </div>
 
-      {/* Right: Opponent Hidden-Set Reads */}
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 6,
-          borderLeft: `1px solid ${COLORS.borderSubtle}`,
-          paddingLeft: 14,
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "baseline",
-            marginBottom: 2,
-          }}
-        >
-          <span style={{ fontSize: 12.5, fontWeight: 600, color: COLORS.text }}>
-            Opponent Set Reads
-          </span>
-          <span style={{ fontSize: 10.5, color: COLORS.textMuted }}>
-            <span style={{ color: COLORS.periwinkle }}>● Est.</span>{" "}
-            <span style={{ color: COLORS.sage, marginLeft: 6 }}>● Seen</span>
-          </span>
-        </div>
-        {opponentBeliefs.map((b) => {
-          const itemCol = b.item.confirmed ? COLORS.sage : COLORS.periwinkle;
-          const teraCol = b.tera.confirmed ? COLORS.sage : COLORS.periwinkle;
-          return (
-            <div
-              key={b.slot}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 6,
-                opacity: b.fainted ? 0.34 : 1,
-                fontSize: 11.5,
-                padding: "2px 0",
-              }}
-            >
-              <span
+          <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+            {playerRoster.map((mon, idx) => (
+              <div
+                key={mon.slot}
                 style={{
-                  fontWeight: b.active ? 700 : 500,
-                  color: b.active ? COLORS.text : COLORS.textSecondary,
-                  textDecoration: b.fainted ? "line-through" : "none",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  maxWidth: 110,
+                  display: "grid",
+                  gridTemplateColumns: "108px 1fr 34px",
+                  columnGap: 10,
+                  alignItems: "center",
+                  flex: 1,
+                  opacity: mon.fainted ? 0.42 : 1,
+                  borderBottom:
+                    idx < playerRoster.length - 1
+                      ? `1px solid ${COLORS.borderSubtle}`
+                      : "none",
                 }}
               >
-                {b.species}
-              </span>
-              <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    minWidth: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 5,
+                      height: 5,
+                      background: mon.active ? COLORS.blue : "transparent",
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: mon.active ? 600 : 400,
+                      color: mon.active ? COLORS.text : COLORS.textSecondary,
+                      textDecoration: mon.fainted ? "line-through" : "none",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {mon.species}
+                    {mon.terastallized ? ` · ${mon.tera_type}` : ""}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    height: 6,
+                    background: COLORS.track,
+                    width: "100%",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${Math.max(0, Math.min(100, mon.hp * 100))}%`,
+                      height: "100%",
+                      background: hpColor(mon.hp),
+                    }}
+                  />
+                </div>
+
                 <span
                   style={{
-                    fontSize: 10.5,
-                    padding: "1px 6px",
-                    borderRadius: 5,
-                    background: `${teraCol}1a`,
-                    color: teraCol,
+                    ...TABULAR,
+                    fontSize: 11.5,
+                    fontWeight: mon.fainted ? 500 : 400,
+                    color: mon.fainted ? COLORS.redText : COLORS.textSecondary,
+                    textAlign: "right",
+                  }}
+                >
+                  {mon.fainted ? "KO" : `${Math.round(mon.hp * 100)}%`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Right: Opponent set reads */}
+        <div
+          style={{
+            padding: "13px 22px 8px 18px",
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "baseline",
+              marginBottom: 8,
+            }}
+          >
+            <span
+              style={{
+                fontSize: 13.5,
+                fontWeight: 500,
+                letterSpacing: "-0.02em",
+                color: COLORS.text,
+              }}
+            >
+              Opponent set reads
+            </span>
+            <span style={{ ...TABULAR, fontSize: 12, color: COLORS.textMuted }}>
+              {opponentAlive}/6 alive
+            </span>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "112px 78px 1fr",
+              columnGap: 10,
+              alignItems: "baseline",
+              paddingBottom: 5,
+              borderBottom: `1px solid ${COLORS.border}`,
+              fontSize: 10.5,
+              fontWeight: 500,
+              color: COLORS.textMuted,
+            }}
+          >
+            <span>Pokémon</span>
+            <span>Tera</span>
+            <span>Item</span>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+            {opponentBeliefs.map((b, idx) => (
+              <div
+                key={b.slot}
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "112px 78px 1fr",
+                  columnGap: 10,
+                  alignItems: "center",
+                  flex: 1,
+                  opacity: b.fainted ? 0.42 : 1,
+                  borderBottom:
+                    idx < opponentBeliefs.length - 1
+                      ? `1px solid ${COLORS.borderSubtle}`
+                      : "none",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    minWidth: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 5,
+                      height: 5,
+                      background: b.active ? COLORS.red : "transparent",
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: b.active ? 600 : 400,
+                      color: b.active ? COLORS.text : COLORS.textSecondary,
+                      textDecoration: b.fainted ? "line-through" : "none",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {b.species}
+                  </span>
+                </div>
+
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: b.tera.confirmed ? 500 : 400,
+                    color: b.tera.confirmed ? COLORS.green : COLORS.textSecondary,
                     whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
                   }}
                 >
                   {b.tera.predicted}
                   {b.tera.confirmed ? " ✓" : ""}
                 </span>
+
                 <span
                   style={{
-                    fontSize: 10.5,
-                    padding: "1px 6px",
-                    borderRadius: 5,
-                    background: `${itemCol}1a`,
-                    color: itemCol,
+                    fontSize: 12,
+                    fontWeight: b.item.confirmed ? 500 : 400,
+                    color: b.item.confirmed ? COLORS.green : COLORS.textSecondary,
                     whiteSpace: "nowrap",
-                    maxWidth: 115,
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                   }}
                 >
                   {b.item.predicted}
+                  {b.item.confirmed ? " ✓" : ""}
                 </span>
               </div>
-            </div>
-          );
-        })}
-        <div
-          style={{
-            marginTop: "auto",
-            display: "flex",
-            justifyContent: "space-between",
-            fontSize: 11,
-            color: COLORS.textMuted,
-            paddingTop: 4,
-            borderTop: `1px solid ${COLORS.borderSubtle}`,
-          }}
-        >
-          <span>Remaining</span>
-          <span style={{ fontFamily: FONTS.mono }}>{opponentAlive}/6</span>
+            ))}
+          </div>
         </div>
+      </div>
+
+      {/* Shared full-width quiet legend strip so all 6 left/right rows align pixel-for-pixel */}
+      <div
+        style={{
+          height: 28,
+          boxSizing: "border-box",
+          borderTop: `1px solid ${COLORS.border}`,
+          padding: "0 22px",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          fontSize: 10.5,
+          color: COLORS.textMuted,
+        }}
+      >
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <span
+              style={{
+                width: 5,
+                height: 5,
+                background: COLORS.blue,
+                display: "inline-block",
+              }}
+            />
+            Active player
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <span
+              style={{
+                width: 5,
+                height: 5,
+                background: COLORS.red,
+                display: "inline-block",
+              }}
+            />
+            Active opponent
+          </span>
+        </div>
+        <span>
+          <span style={{ color: COLORS.green, fontWeight: 500 }}>✓</span>{" "}
+          Confirmed in battle · Unmarked values are neural belief estimates
+        </span>
       </div>
     </div>
   );

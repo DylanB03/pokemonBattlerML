@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   AbsoluteFill,
   OffthreadVideo,
@@ -9,7 +9,14 @@ import {
   useVideoConfig,
 } from "remotion";
 import type { ShowcaseProps } from "./ShowcaseLandscape";
-import { HOOK_FRAMES, OUTRO_FRAMES, getBattleFrames } from "./ShowcaseLandscape";
+import {
+  HOOK_FRAMES,
+  OUTRO_FRAMES,
+  getBattleFrames,
+  getMaxLayerEnergy,
+  resolveStepAtMs,
+} from "./ShowcaseLandscape";
+import { useGeistFonts } from "./fonts";
 import { IntroHook } from "./components/IntroHook";
 import {
   COLORS,
@@ -18,37 +25,17 @@ import {
   LayerActivationGrid,
   MemoryAndCriticPanel,
   SpatialAttentionPanel,
+  TABULAR,
 } from "./components/NeuralCockpit";
 import { StatsOutro } from "./components/StatsOutro";
 import type { SyncManifest, TelemetryData } from "./types";
-
-function resolveStepAtMs(
-  telemetry: TelemetryData,
-  sync: SyncManifest,
-  videoMs: number
-) {
-  const syncSteps = sync.steps;
-  let idx = 0;
-  for (let i = 0; i < syncSteps.length; i++) {
-    if (videoMs >= syncSteps[i].video_ms) idx = i;
-    else break;
-  }
-  const nextIdx = Math.min(telemetry.steps.length - 1, idx + 1);
-  const t0 = syncSteps[idx]?.video_ms ?? 0;
-  const t1 =
-    nextIdx > idx
-      ? syncSteps[nextIdx].video_ms
-      : Math.max(t0 + 250, sync.sped_duration_ms);
-  const rawFrac = (videoMs - t0) / Math.max(1, t1 - t0);
-  const blend = rawFrac > 0.72 ? (rawFrac - 0.72) / 0.28 : 0;
-  return { idx, nextIdx, blend: Math.max(0, Math.min(1, blend)) };
-}
 
 const BattleCockpitVertical: React.FC<{
   telemetry: TelemetryData;
   sync: SyncManifest;
   battleFrames: number;
-}> = ({ telemetry, sync, battleFrames }) => {
+  maxEnergy: number;
+}> = ({ telemetry, sync, battleFrames, maxEnergy }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const videoMs = (frame / fps) * 1000;
@@ -68,23 +55,60 @@ const BattleCockpitVertical: React.FC<{
         backgroundColor: COLORS.bg,
         color: COLORS.text,
         opacity,
-        padding: 18,
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
-        gap: 14,
         fontFamily: FONTS.sans,
       }}
     >
-      {/* Top Edge-to-Edge 16:9 Showdown Stage (1044 x 588) */}
+      {/* Top Hairline Header (44px) */}
       <div
         style={{
-          height: 588,
-          borderRadius: 12,
+          height: 44,
+          boxSizing: "border-box",
+          borderBottom: `1px solid ${COLORS.border}`,
+          padding: "0 22px",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+          <span
+            style={{
+              fontSize: 15,
+              fontWeight: 500,
+              letterSpacing: "-0.02em",
+              color: COLORS.text,
+            }}
+          >
+            BattleSequencePolicy
+          </span>
+          <span style={{ ...TABULAR, fontSize: 13, color: COLORS.textMuted }}>
+            Turn {step.showdown_turn}/{telemetry.max_turn}
+          </span>
+        </div>
+
+        <div
+          style={{
+            fontFamily: FONTS.mono,
+            fontSize: 12.5,
+            color: COLORS.textMuted,
+          }}
+        >
+          {sync.speed_factor.toFixed(0)}× · {telemetry.battle_id}
+        </div>
+      </div>
+
+      {/* Edge-to-Edge 16:9 Showdown Stage (1080 x 608) */}
+      <div
+        style={{
+          height: 608,
+          width: 1080,
+          boxSizing: "border-box",
+          borderBottom: `1px solid ${COLORS.border}`,
           overflow: "hidden",
-          position: "relative",
-          border: `1px solid ${COLORS.border}`,
-          background: COLORS.inset,
+          background: COLORS.surface,
         }}
       >
         <OffthreadVideo
@@ -95,83 +119,74 @@ const BattleCockpitVertical: React.FC<{
           }
           style={{ width: "100%", height: "100%", objectFit: "cover" }}
         />
-        <div
-          style={{
-            position: "absolute",
-            top: 10,
-            left: 10,
-            padding: "4px 10px",
-            borderRadius: 7,
-            background: "rgba(20, 22, 27, 0.78)",
-            border: "1px solid rgba(255,255,255,0.12)",
-            fontFamily: FONTS.mono,
-            fontSize: 12,
-            fontWeight: 600,
-          }}
-        >
-          {sync.speed_factor.toFixed(0)}× speed
-        </div>
       </div>
 
-      {/* Decision + Win Probability */}
-      <DecisionAndWinCard
-        telemetry={telemetry}
-        step={step}
-        nextStep={nextStep}
-        blend={blend}
-        width={1044}
-        height={368}
-      />
+      {/* Policy + Win Trajectory */}
+      <div
+        style={{
+          height: 396,
+          boxSizing: "border-box",
+          borderBottom: `1px solid ${COLORS.border}`,
+        }}
+      >
+        <DecisionAndWinCard
+          telemetry={telemetry}
+          step={step}
+          nextStep={nextStep}
+          blend={blend}
+          width={1080}
+          height={395}
+        />
+      </div>
 
       {/* 10-Layer Activations */}
       <div
         style={{
-          padding: "14px 18px",
-          borderRadius: 12,
-          background: COLORS.surface,
-          border: `1px solid ${COLORS.border}`,
+          height: 364,
+          boxSizing: "border-box",
+          padding: "16px 22px",
+          borderBottom: `1px solid ${COLORS.border}`,
         }}
       >
         <LayerActivationGrid
           step={step}
           nextStep={nextStep}
           blend={blend}
-          width={1008}
-          height={340}
+          maxEnergy={maxEnergy}
+          width={1036}
+          height={331}
         />
       </div>
 
-      {/* Bottom 2-column: Attention Focus + Memory & Critic */}
+      {/* Bottom 2-column ruled strip: Attention + Battle Memory & Value Distribution */}
       <div
         style={{
+          height: 508,
+          boxSizing: "border-box",
           display: "grid",
-          gridTemplateColumns: "1fr 1fr",
-          gap: 14,
-          flex: 1,
+          gridTemplateColumns: "540px 1fr",
         }}
       >
         <div
           style={{
-            padding: "14px 16px",
-            borderRadius: 12,
-            background: COLORS.surface,
-            border: `1px solid ${COLORS.border}`,
+            boxSizing: "border-box",
+            padding: "16px 20px",
+            borderRight: `1px solid ${COLORS.border}`,
           }}
         >
           <SpatialAttentionPanel
             step={step}
             nextStep={nextStep}
             blend={blend}
-            width={483}
-            height={510}
+            width={499}
+            height={476}
+            stacked={true}
           />
         </div>
         <div
           style={{
-            padding: "14px 16px",
-            borderRadius: 12,
-            background: COLORS.surface,
-            border: `1px solid ${COLORS.border}`,
+            boxSizing: "border-box",
+            padding: "16px 20px",
           }}
         >
           <MemoryAndCriticPanel
@@ -179,8 +194,10 @@ const BattleCockpitVertical: React.FC<{
             nextStep={nextStep}
             blend={blend}
             totalSteps={telemetry.num_steps}
-            width={483}
-            height={510}
+            maxTurn={telemetry.max_turn}
+            gammas={telemetry.gammas}
+            width={500}
+            height={476}
           />
         </div>
       </div>
@@ -193,12 +210,15 @@ export const ShowcaseVertical: React.FC<ShowcaseProps> = ({
   sync,
   stats,
 }) => {
+  useGeistFonts();
   const battleFrames = getBattleFrames(sync);
+  const maxEnergy = useMemo(() => getMaxLayerEnergy(telemetry), [telemetry]);
+
   return (
     <AbsoluteFill style={{ backgroundColor: COLORS.bg }}>
       <Sequence from={0} durationInFrames={HOOK_FRAMES}>
         <IntroHook
-          seedStep={telemetry.steps[0]}
+          telemetry={telemetry}
           speedFactor={sync.speed_factor}
           vertical={true}
         />
@@ -208,6 +228,7 @@ export const ShowcaseVertical: React.FC<ShowcaseProps> = ({
           telemetry={telemetry}
           sync={sync}
           battleFrames={battleFrames}
+          maxEnergy={maxEnergy}
         />
       </Sequence>
       <Sequence from={HOOK_FRAMES + battleFrames} durationInFrames={OUTRO_FRAMES}>
