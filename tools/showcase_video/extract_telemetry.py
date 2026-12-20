@@ -608,7 +608,7 @@ def _build_stats_payload(
     """Assemble clean outro stats JSON from verified reports (swappable for 1,000-game runs)."""
     stats: dict[str, Any] = {
         "schema": "showcase-stats-v1",
-        "model_name": "BattleSequencePolicy",
+        "model_name": "WinCon",
         "architecture": "21.8M Custom RoPE Sequence Transformer",
         "checkpoint": str(checkpoint),
         "benchmark_label": benchmark_label or "Held-Out Multi-Team vs Foul Play (100ms)",

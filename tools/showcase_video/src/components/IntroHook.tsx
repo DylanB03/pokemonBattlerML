@@ -92,7 +92,7 @@ export const IntroHook: React.FC<{
             color: COLORS.text,
           }}
         >
-          BattleSequencePolicy
+          WinCon
         </div>
         <div
           style={{

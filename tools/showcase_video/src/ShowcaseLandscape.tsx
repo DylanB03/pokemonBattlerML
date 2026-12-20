@@ -143,7 +143,7 @@ const BattleCockpitLandscape: React.FC<{
               color: COLORS.text,
             }}
           >
-            BattleSequencePolicy
+            WinCon
           </span>
           <span style={{ fontSize: 12.5, color: COLORS.textMuted }}>
             Gen 9 OU

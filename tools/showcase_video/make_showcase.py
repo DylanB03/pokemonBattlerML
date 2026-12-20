@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command end-to-end showcase video pipeline for BattleSequencePolicy.
+"""One-command end-to-end showcase video pipeline for WinCon.
 
 Pipeline:
 1. Extract 100% real neural activations & telemetry on CPU (`extract_telemetry.py`).
@@ -48,7 +48,7 @@ def main() -> None:
         default="landscape",
     )
     parser.add_argument("--output-dir", type=Path, default=ROOT / "outputs/showcase_video")
-    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--skip-capture", action="store_true")
     args = parser.parse_args()
 

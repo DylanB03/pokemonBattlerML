@@ -1,8 +1,27 @@
-# Pokémon Battler
+# WinCon
 
-I trained a `Qwen/Qwen2.5-0.5B` policy to play Generation 9 OU. The selected
-checkpoint finished **502-498 across 1,000 public Pokémon Showdown games**, a
-**50.2% win rate**, while making every decision with the learned policy.
+WinCon is a standalone `21.8M`-parameter custom RoPE causal sequence transformer
+trained from scratch to play Generation 9 OU on Pokémon Showdown with zero LLM
+backbone. It combines a 4-layer spatial entity encoder, a 6-layer causal
+temporal memory encoder with exact KV-cache stepping, twin multi-horizon 51-bin
+distributional critics, masked hidden-set opponent belief heads, and a unified
+Turn-0 team preview head.
+
+| WinCon (`stage2`, 6 epochs) | Value |
+| --- | ---: |
+| Parameters | **21.8M** (standalone, zero LLM) |
+| Training corpus | **7.46M turns** (`222.6k` battles, `1.85 GiB` compact LZ4) |
+| Held-out multi-team vs Foul Play (100ms) | **32-68 (32.0%)** vs previous `24.0%` (`+8.0%`) |
+| Median / p95 inference latency | **29.6 ms / 37.1 ms** (`0` fallbacks) |
+| Non-forced switch rate | **24.5%** (`83%` Tera battle rate) |
+| Hidden opponent set reads (val) | **97.3%** ability · **81.3%** item · **75.3%** move@4 · **51.0%** Tera |
+| Distributional critic (val) | **71.8%** win acc · **0.182** Brier · **34.3%** Turn-0 lead |
+
+## Previous baseline (`Qwen2.5-0.5B` + sidecar)
+
+The earlier `Qwen/Qwen2.5-0.5B` + structured sidecar policy finished **502-498
+across 1,000 public Pokémon Showdown games**, a **50.2% win rate**, while making
+every decision with the learned policy.
 
 | Public ladder result | Value |
 | --- | ---: |

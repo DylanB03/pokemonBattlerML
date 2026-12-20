@@ -3,9 +3,9 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pokemon-battler"
-version = "0.1.0"
-description = "Training, evaluation, and Pokémon Showdown deployment for a Qwen battle policy"
+name = "wincon"
+version = "0.2.0"
+description = "WinCon: custom RoPE sequence transformer, offline RL, and Pokémon Showdown deployment for Gen 9 OU"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

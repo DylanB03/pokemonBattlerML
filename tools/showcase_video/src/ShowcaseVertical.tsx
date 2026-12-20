@@ -82,7 +82,7 @@ const BattleCockpitVertical: React.FC<{
               color: COLORS.text,
             }}
           >
-            BattleSequencePolicy
+            WinCon
           </span>
           <span style={{ ...TABULAR, fontSize: 13, color: COLORS.textMuted }}>
             Turn {step.showdown_turn}/{telemetry.max_turn}
