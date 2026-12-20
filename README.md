@@ -7,15 +7,17 @@ temporal memory encoder with exact KV-cache stepping, twin multi-horizon 51-bin
 distributional critics, masked hidden-set opponent belief heads, and a unified
 Turn-0 team preview head.
 
-| WinCon (`stage2`, 6 epochs) | Value |
+| WinCon (`stage4-pfsp-polish`, 14 offline + 2 PFSP RL epochs) | Value |
 | --- | ---: |
 | Parameters | **21.8M** (standalone, zero LLM) |
-| Training corpus | **7.46M turns** (`222.6k` battles, `1.85 GiB` compact LZ4) |
-| Held-out multi-team vs Foul Play (100ms) | **32-68 (32.0%)** vs previous `24.0%` (`+8.0%`) |
-| Median / p95 inference latency | **29.6 ms / 37.1 ms** (`0` fallbacks) |
-| Non-forced switch rate | **24.5%** (`83%` Tera battle rate) |
-| Hidden opponent set reads (val) | **97.3%** ability · **81.3%** item · **75.3%** move@4 · **51.0%** Tera |
-| Distributional critic (val) | **71.8%** win acc · **0.182** Brier · **34.3%** Turn-0 lead |
+| Training corpus | **7.46M turns** (`222.6k` offline battles + `800` live PFSP self-play games) |
+| Held-out multi-team vs Foul Play (100ms) | **36-64 (36.0%)** vs previous `22.0%` (`+14.0%`, 95% CI `[+2.0%, +26.0%]`) |
+| Single-team balance vs Foul Play (100ms) | **59-41 (59.0%)** vs previous `55.0%` (`+4.0%`) |
+| Median / p95 inference latency | **31.9 ms / 38.3 ms** (`0` fallbacks) |
+| Non-forced switch / Tera battle rate | **21.1%** multi-team (`82%` Tera) · **15.1%** balance (`81%` Tera) |
+| Held-out policy accuracy (val) | **61.3%** overall (`66.2%` move · `53.3%` switch · `33.9%` Tera) |
+| Hidden opponent set reads (val) | **97.6%** ability · **82.0%** item · **76.5%** move@4 · **53.0%** Tera |
+| Distributional critic (val) | **72.5%** win acc · **0.1785** Brier · **36.1%** Turn-0 lead |
 
 ## Previous baseline (`Qwen2.5-0.5B` + sidecar)
 
