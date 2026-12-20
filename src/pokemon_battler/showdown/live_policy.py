@@ -775,10 +775,12 @@ class InteractionPlayer(Player):
         self.temporal_previous_action: dict[str, int] = {}
         self.temporal_last_turn: dict[str, int] = {}
         self.temporal_last_prediction: dict[str, InteractionPrediction] = {}
+        self.last_activity_at: float = perf_counter()
         self._missing_preview_warning_emitted = False
         super().__init__(**player_kwargs)
 
     def teampreview(self, battle: AbstractBattle) -> str:
+        self.last_activity_at = perf_counter()
         if self.team_preview_policy == "random":
             return self.random_teampreview(battle)
         if self.team_preview_policy == "learned":
@@ -848,6 +850,7 @@ class InteractionPlayer(Player):
         return forwarded
 
     async def _handle_battle_message(self, split_messages: list[list[str]]) -> None:
+        self.last_activity_at = perf_counter()
         # poke-env marks the game complete as soon as it reads |win|/|tie|, but
         # Showdown's exact old -> new rating line follows later in the same
         # message. Capture the whole message first so closing a finished batch
@@ -902,6 +905,7 @@ class InteractionPlayer(Player):
         self.trace_writer.write(record)
 
     def choose_move(self, battle: AbstractBattle) -> BattleOrder:
+        self.last_activity_at = perf_counter()
         tracker = self.trackers.setdefault(
             battle.battle_tag,
             LiveBattleTracker(battle_id=battle.battle_tag),
@@ -991,6 +995,7 @@ class InteractionPlayer(Player):
         return order
 
     def _battle_finished_callback(self, battle: AbstractBattle) -> None:
+        self.last_activity_at = perf_counter()
         rating_update = getattr(self, "rating_updates", {}).get(battle.battle_tag)
         if self.decision_callback is not None:
             self.decision_callback(
@@ -1021,6 +1026,7 @@ class InteractionPlayer(Player):
                 }
             )
         for name in (
+            "trackers",
             "temporal_hidden",
             "sequence_kv_cache",
             "temporal_previous_action",

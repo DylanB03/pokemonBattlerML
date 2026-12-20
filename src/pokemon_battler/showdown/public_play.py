@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import gc
 import json
 import os
@@ -10,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 from types import SimpleNamespace
 from typing import Any
 
@@ -44,6 +46,12 @@ USERNAME_KEY = "POKEMON_SHOWDOWN_USERNAME"
 PASSWORD_KEY = "POKEMON_SHOWDOWN_PASSWORD"
 OPPONENT_KEY = "POKEMON_SHOWDOWN_OPPONENT"
 PUBLIC_MODES = ("login", "accept", "challenge", "ladder")
+DEFAULT_STALL_TIMEOUT = 360.0
+DEFAULT_SEARCH_TIMEOUT = 180.0
+
+
+class PublicSessionStallError(RuntimeError):
+    """Raised when a public Showdown session loses its socket or stops progressing."""
 
 
 @dataclass(frozen=True)
@@ -200,6 +208,9 @@ async def _run_matchmaking(
     mode: str,
     opponent: str | None,
     games: int,
+    stall_timeout: float | None = None,
+    search_timeout: float | None = None,
+    poll_interval: float = 5.0,
 ) -> None:
     if mode == "login":
         return
@@ -213,10 +224,81 @@ async def _run_matchmaking(
         operation = player.ladder(games)
     else:  # pragma: no cover - protected by argparse and validation
         raise ValueError(f"Unknown public mode: {mode}")
-    # A wall-clock deadline here can cancel poke-env's matchmaking coroutine while
-    # a rated battle is active. Let the finite game-count operation finish so the
-    # client never abandons a battle merely because the overall run took too long.
-    await operation
+    # Never impose a wall-clock deadline on the whole batch: long sessions run
+    # for hours. Only monitor for dead sockets or prolonged total silence so
+    # active rated battles are never interrupted while genuine freezes recover.
+    if not stall_timeout and not search_timeout:
+        await operation
+        return
+
+    task = asyncio.create_task(operation)
+    now = perf_counter()
+    last_activity = max(now, float(getattr(player, "last_activity_at", now)))
+    last_decisions = int(getattr(player, "decision_count", 0))
+    battles_map = getattr(player, "battles", None) or {}
+    last_finished = sum(
+        1 for battle in battles_map.values() if getattr(battle, "finished", False)
+    )
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=max(0.05, poll_interval))
+            if done:
+                break
+            now = perf_counter()
+            player_activity = getattr(player, "last_activity_at", None)
+            if player_activity is not None and float(player_activity) > last_activity:
+                last_activity = float(player_activity)
+            decisions = int(getattr(player, "decision_count", 0))
+            battles_map = getattr(player, "battles", None) or {}
+            finished = sum(
+                1
+                for battle in battles_map.values()
+                if getattr(battle, "finished", False)
+            )
+            active_battles = sum(
+                1
+                for battle in battles_map.values()
+                if not getattr(battle, "finished", False)
+            )
+            if decisions > last_decisions or finished > last_finished:
+                last_decisions = decisions
+                last_finished = finished
+                last_activity = now
+
+            ps_client = getattr(player, "ps_client", None)
+            listener = getattr(ps_client, "_listening_coroutine", None)
+            if listener is not None and listener.done():
+                grace_done, _ = await asyncio.wait({task}, timeout=min(2.0, poll_interval))
+                if grace_done:
+                    break
+                raise PublicSessionStallError(
+                    "Pokémon Showdown websocket listener stopped while matchmaking "
+                    f"was active ({finished}/{games} finished, {active_battles} active)"
+                )
+
+            idle_seconds = now - last_activity
+            if (
+                mode == "ladder"
+                and search_timeout
+                and active_battles == 0
+                and idle_seconds >= search_timeout
+            ):
+                raise PublicSessionStallError(
+                    f"Public ladder search stalled with 0 active battles for "
+                    f"{idle_seconds:.0f}s ({finished}/{games} finished)"
+                )
+            if stall_timeout and idle_seconds >= stall_timeout:
+                raise PublicSessionStallError(
+                    f"Public session stalled with no battle activity for "
+                    f"{idle_seconds:.0f}s ({finished}/{games} finished, "
+                    f"{active_battles} active)"
+                )
+        await task
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
 
 def _rating_summary(battles: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -654,7 +736,11 @@ async def _play_public_batch(
 ) -> dict[str, Any]:
     continuing = resume_summary is not None
     output_dir.mkdir(parents=True, exist_ok=continuing)
-    buffer = WinTrajectoryBuffer(gamma=args.gamma, gae_lambda=args.gae_lambda)
+    buffer = (
+        WinTrajectoryBuffer(gamma=args.gamma, gae_lambda=args.gae_lambda)
+        if args.learn
+        else None
+    )
     progress = PublicBattleProgress(args.games)
     if resume_summary is not None:
         progress.completed_games = int(resume_summary["finished_games"])
@@ -672,17 +758,19 @@ async def _play_public_batch(
 
     def receive(event: dict[str, Any]) -> None:
         if event["event"] == "decision":
-            buffer.record_decision(
-                event["battle_id"],
-                event["observation"],
-                action_id=event["action_id"],
-                old_log_probability=event["old_log_probability"],
-                value_probability=event["value_probability"],
-            )
+            if buffer is not None:
+                buffer.record_decision(
+                    event["battle_id"],
+                    event["observation"],
+                    action_id=event["action_id"],
+                    old_log_probability=event["old_log_probability"],
+                    value_probability=event["value_probability"],
+                )
         elif event["event"] == "battle_finished":
-            buffer.finish_battle(
-                event["battle_id"], won=event["won"], lost=event["lost"]
-            )
+            if buffer is not None:
+                buffer.finish_battle(
+                    event["battle_id"], won=event["won"], lost=event["lost"]
+                )
             progress.record(event)
 
     runtime = InteractionPolicyRuntime(
@@ -726,13 +814,25 @@ async def _play_public_batch(
             mode=args.mode,
             opponent=opponent,
             games=session_games,
+            stall_timeout=float(getattr(args, "stall_timeout", DEFAULT_STALL_TIMEOUT)) or None,
+            search_timeout=float(getattr(args, "search_timeout", DEFAULT_SEARCH_TIMEOUT)) or None,
         )
     except (Exception, asyncio.CancelledError) as exc:
         session_error = exc
     finally:
-        rollout = buffer.write_jsonl(output_dir / "rollouts.jsonl")
+        if buffer is not None:
+            rollout = buffer.write_jsonl(output_dir / "rollouts.jsonl")
+        else:
+            rollout = {
+                "skipped": True,
+                "reason": "frozen_eval",
+                "decisions": 0,
+                "pending_battles": 0,
+            }
         try:
-            await close_poke_env_clients(player.ps_client)
+            await asyncio.wait_for(
+                close_poke_env_clients(player.ps_client), timeout=10.0
+            )
         except Exception as exc:
             close_error = exc
 
@@ -810,6 +910,10 @@ def _validate_args(args: argparse.Namespace, opponent: str | None) -> None:
             raise ValueError("--stop-win-rate must be in [0, 1)")
     if args.login_timeout <= 0:
         raise ValueError("--login-timeout must be positive")
+    if float(getattr(args, "stall_timeout", 0.0)) < 0:
+        raise ValueError("--stall-timeout cannot be negative")
+    if float(getattr(args, "search_timeout", 0.0)) < 0:
+        raise ValueError("--search-timeout cannot be negative")
     if args.sampling_temperature <= 0:
         raise ValueError("--sampling-temperature must be positive")
     if not 0 <= args.gamma <= 1 or not 0 <= args.gae_lambda <= 1:
@@ -1029,12 +1133,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 trace_path=trace_path,
             )
         finished_before = int(prior_public["finished_games"]) if prior_public else 0
-        if finished_before > args.games:
-            raise ValueError(
-                f"Batch {batch_number} trace contains {finished_before} completed games, "
-                f"more than the configured {args.games}"
-            )
-        games_remaining = args.games - finished_before
+        games_remaining = max(0, args.games - finished_before)
         print(
             f"[batch {batch_number}/{args.batches}] "
             f"{'resuming' if finished_before else 'starting'} public games | "
@@ -1309,6 +1408,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
     )
     parser.add_argument("--login-timeout", type=float, default=30.0)
+    parser.add_argument(
+        "--stall-timeout",
+        type=float,
+        default=DEFAULT_STALL_TIMEOUT,
+        help=(
+            "Seconds of zero battle activity before aborting a frozen public "
+            "session so it can be cleanly resumed (0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--search-timeout",
+        type=float,
+        default=DEFAULT_SEARCH_TIMEOUT,
+        help=(
+            "Seconds with zero active ladder battles before aborting a hung "
+            "matchmaking search so it can be cleanly resumed (0 disables)."
+        ),
+    )
     parser.add_argument("--fail-fast", action="store_true")
 
     parser.add_argument("--learn", action="store_true")

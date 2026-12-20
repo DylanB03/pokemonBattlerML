@@ -15,6 +15,7 @@ from pokemon_battler.showdown.public_play import (
     OPPONENT_KEY,
     PASSWORD_KEY,
     PublicBattleProgress,
+    PublicSessionStallError,
     USERNAME_KEY,
     _format_duration,
     _print_public_summary,
@@ -800,6 +801,115 @@ class PublicPlayTests(unittest.TestCase):
             _validate_args(args, "HumanTester")
         self.assertEqual(len(caught), 1)
         self.assertIn("very noisy PPO batch", str(caught[0].message))
+
+    def test_matchmaking_aborts_immediately_when_websocket_listener_dies(self) -> None:
+        from concurrent.futures import Future
+
+        listener: Future[None] = Future()
+        listener.set_result(None)
+
+        async def never_finish(_games: int) -> None:
+            await asyncio.sleep(30)
+
+        player = SimpleNamespace(
+            ladder=never_finish,
+            decision_count=0,
+            battles={},
+            ps_client=SimpleNamespace(_listening_coroutine=listener),
+        )
+        with self.assertRaisesRegex(PublicSessionStallError, "websocket listener stopped"):
+            asyncio.run(
+                _run_matchmaking(
+                    player,
+                    mode="ladder",
+                    opponent=None,
+                    games=10,
+                    stall_timeout=10.0,
+                    search_timeout=10.0,
+                    poll_interval=0.05,
+                )
+            )
+
+    def test_matchmaking_aborts_on_zero_active_battle_search_hang(self) -> None:
+        from concurrent.futures import Future
+
+        listener: Future[None] = Future()
+
+        async def never_finish(_games: int) -> None:
+            await asyncio.sleep(30)
+
+        player = SimpleNamespace(
+            ladder=never_finish,
+            decision_count=0,
+            battles={},
+            ps_client=SimpleNamespace(_listening_coroutine=listener),
+        )
+        with self.assertRaisesRegex(PublicSessionStallError, "0 active battles"):
+            asyncio.run(
+                _run_matchmaking(
+                    player,
+                    mode="ladder",
+                    opponent=None,
+                    games=10,
+                    stall_timeout=10.0,
+                    search_timeout=0.12,
+                    poll_interval=0.05,
+                )
+            )
+
+    def test_matchmaking_aborts_on_prolonged_silence_but_not_during_activity(self) -> None:
+        from concurrent.futures import Future
+        from time import perf_counter
+
+        listener: Future[None] = Future()
+        active_battle = SimpleNamespace(finished=False)
+
+        async def active_then_complete(_games: int) -> None:
+            for _ in range(4):
+                await asyncio.sleep(0.06)
+                player.last_activity_at = perf_counter()
+
+        player = SimpleNamespace(
+            ladder=active_then_complete,
+            decision_count=0,
+            last_activity_at=perf_counter(),
+            battles={"b1": active_battle},
+            ps_client=SimpleNamespace(_listening_coroutine=listener),
+        )
+        asyncio.run(
+            _run_matchmaking(
+                player,
+                mode="ladder",
+                opponent=None,
+                games=1,
+                stall_timeout=0.18,
+                search_timeout=0.1,
+                poll_interval=0.05,
+            )
+        )
+
+        async def frozen(_games: int) -> None:
+            await asyncio.sleep(30)
+
+        frozen_player = SimpleNamespace(
+            ladder=frozen,
+            decision_count=0,
+            last_activity_at=perf_counter(),
+            battles={"b1": active_battle},
+            ps_client=SimpleNamespace(_listening_coroutine=listener),
+        )
+        with self.assertRaisesRegex(PublicSessionStallError, "no battle activity"):
+            asyncio.run(
+                _run_matchmaking(
+                    frozen_player,
+                    mode="ladder",
+                    opponent=None,
+                    games=1,
+                    stall_timeout=0.12,
+                    search_timeout=10.0,
+                    poll_interval=0.05,
+                )
+            )
 
 
 if __name__ == "__main__":
