@@ -116,8 +116,17 @@ class TraceTailer:
         }
 
 
+def status_file_for(output_dir: Path) -> Path:
+    return output_dir.parent / f"{output_dir.name}.supervisor_status.json"
+
+
+def child_log_for(output_dir: Path) -> Path:
+    return output_dir.parent / f"{output_dir.name}.public_play.log"
+
+
 def write_status(output_dir: Path, payload: dict[str, Any]) -> None:
-    status_path = output_dir / "supervisor_status.json"
+    status_path = status_file_for(output_dir)
+    status_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = status_path.with_suffix(".partial")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, status_path)
@@ -171,8 +180,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_parser().parse_args()
     output_dir = args.output_dir.resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    child_log_path = output_dir / "public_play.log"
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    child_log_path = child_log_for(output_dir)
     tailer = TraceTailer(output_dir)
 
     restarts = 0
