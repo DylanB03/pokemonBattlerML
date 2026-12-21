@@ -170,6 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--login-timeout", type=float, default=30.0)
     parser.add_argument("--stall-timeout", type=float, default=360.0)
     parser.add_argument("--search-timeout", type=float, default=180.0)
+    parser.add_argument("--command-throttle-ms", type=float, default=620.0)
     parser.add_argument("--external-stall-seconds", type=float, default=480.0)
     parser.add_argument("--poll-seconds", type=float, default=10.0)
     parser.add_argument("--cooldown-seconds", type=float, default=20.0)
@@ -247,6 +248,8 @@ def main() -> int:
             str(args.stall_timeout),
             "--search-timeout",
             str(args.search_timeout),
+            "--command-throttle-ms",
+            str(args.command_throttle_ms),
         ]
         if has_existing_campaign:
             cmd.append("--resume")

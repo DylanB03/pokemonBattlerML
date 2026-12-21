@@ -18,6 +18,7 @@ from pokemon_battler.showdown.public_play import (
     PublicSessionStallError,
     USERNAME_KEY,
     _format_duration,
+    _install_send_throttle,
     _print_public_summary,
     _public_summary,
     _public_summary_from_trace,
@@ -910,6 +911,32 @@ class PublicPlayTests(unittest.TestCase):
                     poll_interval=0.05,
                 )
             )
+
+    def test_send_throttle_spaces_rapid_outgoing_commands(self) -> None:
+        from time import perf_counter
+
+        timestamps: list[float] = []
+
+        async def fake_send(
+            message: str, room: str = "", message_2: str | None = None
+        ) -> tuple[str, str, str | None]:
+            timestamps.append(perf_counter())
+            return (message, room, message_2)
+
+        client = SimpleNamespace(send_message=fake_send)
+        _install_send_throttle(client, 0.06)
+
+        async def burst() -> None:
+            await asyncio.gather(
+                client.send_message("/utm team"),
+                client.send_message("/search gen9ou"),
+                client.send_message("/choose move 1", "battle-1"),
+            )
+
+        asyncio.run(burst())
+        self.assertEqual(len(timestamps), 3)
+        self.assertGreaterEqual(timestamps[1] - timestamps[0], 0.05)
+        self.assertGreaterEqual(timestamps[2] - timestamps[1], 0.05)
 
 
 if __name__ == "__main__":

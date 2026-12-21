@@ -48,10 +48,45 @@ OPPONENT_KEY = "POKEMON_SHOWDOWN_OPPONENT"
 PUBLIC_MODES = ("login", "accept", "challenge", "ladder")
 DEFAULT_STALL_TIMEOUT = 360.0
 DEFAULT_SEARCH_TIMEOUT = 180.0
+DEFAULT_COMMAND_THROTTLE_MS = 620.0
 
 
 class PublicSessionStallError(RuntimeError):
     """Raised when a public Showdown session loses its socket or stops progressing."""
+
+
+def _install_send_throttle(ps_client: Any, min_interval_seconds: float) -> None:
+    """Space outgoing Showdown commands to avoid server message-throttle drops.
+
+    Public Showdown enforces THROTTLE_DELAY=600ms with a 5-message queue for
+    standard accounts; bursts beyond that silently drop commands (including
+    `/search`), which can deadlock poke-env's ladder coroutine.
+    """
+    if min_interval_seconds <= 0 or not hasattr(ps_client, "send_message"):
+        return
+    if getattr(ps_client, "_wincon_send_throttle_installed", False):
+        return
+    original_send = ps_client.send_message
+    lock: asyncio.Lock | None = None
+    last_sent = 0.0
+
+    async def throttled_send(
+        message: str, room: str = "", message_2: str | None = None
+    ) -> Any:
+        nonlocal lock, last_sent
+        if lock is None:
+            lock = asyncio.Lock()
+        async with lock:
+            if last_sent > 0.0:
+                remaining = min_interval_seconds - (perf_counter() - last_sent)
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+            result = await original_send(message, room, message_2)
+            last_sent = perf_counter()
+            return result
+
+    ps_client.send_message = throttled_send
+    ps_client._wincon_send_throttle_installed = True
 
 
 @dataclass(frozen=True)
@@ -799,6 +834,10 @@ async def _play_public_batch(
         start_timer_on_battle_start=args.start_timer,
         team=_read_team(args.team_file),
     )
+    throttle_ms = float(
+        getattr(args, "command_throttle_ms", DEFAULT_COMMAND_THROTTLE_MS)
+    )
+    _install_send_throttle(player.ps_client, throttle_ms / 1000.0)
     session_error: BaseException | None = None
     close_error: Exception | None = None
     try:
@@ -914,6 +953,8 @@ def _validate_args(args: argparse.Namespace, opponent: str | None) -> None:
         raise ValueError("--stall-timeout cannot be negative")
     if float(getattr(args, "search_timeout", 0.0)) < 0:
         raise ValueError("--search-timeout cannot be negative")
+    if float(getattr(args, "command_throttle_ms", 0.0)) < 0:
+        raise ValueError("--command-throttle-ms cannot be negative")
     if args.sampling_temperature <= 0:
         raise ValueError("--sampling-temperature must be positive")
     if not 0 <= args.gamma <= 1 or not 0 <= args.gae_lambda <= 1:
@@ -1424,6 +1465,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Seconds with zero active ladder battles before aborting a hung "
             "matchmaking search so it can be cleanly resumed (0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--command-throttle-ms",
+        type=float,
+        default=DEFAULT_COMMAND_THROTTLE_MS,
+        help=(
+            "Minimum milliseconds between outgoing Showdown commands to avoid "
+            "server-side 600ms throttle drops (0 disables)."
         ),
     )
     parser.add_argument("--fail-fast", action="store_true")
