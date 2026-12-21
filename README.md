@@ -11,10 +11,11 @@ Turn-0 team preview head.
 | --- | ---: |
 | Parameters | **21.8M** (standalone, zero LLM) |
 | Training corpus | **7.46M turns** (`222.6k` offline battles + `800` live PFSP self-play games) |
+| **1,000-game public Gen 9 OU ladder (`gen9ou-balance.txt`)** | **528-472 (52.8%)** vs previous `502-498 (50.2%)` · `300` opponents · `0` fallbacks |
+| **Public ladder ELO (`1,000` rated replays)** | **1189 → 1438** · peak **1502** · mean **1344.5** (`+143` vs `1201.2` baseline) · highest win **1695** |
+| Public ladder latency & tactical mix (`32,992` decisions) | **37.0 ms** median (`46.3 ms` p95) · **30.0%** non-forced switches · **81.1%** Tera battles |
 | Held-out multi-team vs Foul Play (100ms) | **36-64 (36.0%)** vs previous `22.0%` (`+14.0%`, 95% CI `[+2.0%, +26.0%]`) |
 | Single-team balance vs Foul Play (100ms) | **59-41 (59.0%)** vs previous `55.0%` (`+4.0%`) |
-| Median / p95 inference latency | **31.9 ms / 38.3 ms** (`0` fallbacks) |
-| Non-forced switch / Tera battle rate | **21.1%** multi-team (`82%` Tera) · **15.1%** balance (`81%` Tera) |
 | Held-out policy accuracy (val) | **61.3%** overall (`66.2%` move · `53.3%` switch · `33.9%` Tera) |
 | Hidden opponent set reads (val) | **97.6%** ability · **82.0%** item · **76.5%** move@4 · **53.0%** Tera |
 | Distributional critic (val) | **72.5%** win acc · **0.1785** Brier · **36.1%** Turn-0 lead |
