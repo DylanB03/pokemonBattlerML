@@ -5,7 +5,7 @@ transformer trained from scratch to play competitive Generation 9 OU on Pokémon
 Showdown — with zero LLM backbone, zero search/MCTS, and zero damage engine at
 inference time.
 
-https://github.com/user-attachments/assets/45283ce2-6c8c-4e44-ae98-e39b1a4ca0e1
+https://github.com/user-attachments/assets/19e88398-433d-4e23-990f-5808f1382072
 
 > *Live 12-turn public ladder win against WinCon's peak opponent (`1,695` ELO)
 > at `5.6×` speed, synced frame-by-frame with real PyTorch layer activations,
