@@ -29,32 +29,61 @@ export const StatsOutro: React.FC<{
   const ciLow = Math.max(0, Math.min(1, stats.wilson_95[0]));
   const ciHigh = Math.max(0, Math.min(1, stats.wilson_95[1]));
 
-  const peers = [
-    {
-      label: "Decision latency",
-      value: `${stats.median_latency_ms.toFixed(1)} ms`,
-      detail1: `Median latency, p95 ${stats.p95_latency_ms.toFixed(1)} ms`,
-      detail2: `${stats.fallbacks.toLocaleString()} illegal-action fallbacks`,
-    },
-    {
-      label: "Tactical play",
-      value: `${(stats.non_forced_switch_rate * 100).toFixed(1)}%`,
-      detail1: "Non-forced switch rate",
-      detail2: `${(stats.tera_battle_rate * 100).toFixed(0)}% battles with Terastallization`,
-    },
-    {
-      label: "Hidden-set inference",
-      value: `${(stats.belief_ability_top1 * 100).toFixed(1)}%`,
-      detail1: `Ability top-1, ${(stats.belief_item_top1 * 100).toFixed(1)}% item top-1`,
-      detail2: `${(stats.belief_move_top4_recall * 100).toFixed(1)}% move top-4, ${(stats.belief_tera_top1 * 100).toFixed(1)}% Tera`,
-    },
-    {
-      label: "Value calibration",
-      value: `${(stats.val_value_accuracy * 100).toFixed(1)}%`,
-      detail1: `Critic accuracy, ${stats.val_value_brier.toFixed(3)} Brier`,
-      detail2: `${(stats.val_action_accuracy * 100).toFixed(1)}% action, ${(stats.val_preview_top1 * 100).toFixed(1)}% lead`,
-    },
-  ];
+  const elo = stats.elo_summary;
+  const eloNet = elo ? elo.end - elo.start : 0;
+  const peers = elo
+    ? [
+        {
+          label: "Ladder rating",
+          value: elo.peak.toLocaleString(),
+          detail1: `Peak ELO, ${elo.start.toLocaleString()} to ${elo.end.toLocaleString()} (${eloNet >= 0 ? "+" : ""}${eloNet})`,
+          detail2: `Beat peak opponent at ${elo.peak_opponent.toLocaleString()} ELO`,
+        },
+        {
+          label: "Decision latency",
+          value: `${stats.median_latency_ms.toFixed(1)} ms`,
+          detail1: `Median latency, p95 ${stats.p95_latency_ms.toFixed(1)} ms`,
+          detail2: `${stats.fallbacks.toLocaleString()} illegal-action fallbacks`,
+        },
+        {
+          label: "Tactical play",
+          value: `${(stats.non_forced_switch_rate * 100).toFixed(1)}%`,
+          detail1: "Non-forced switch rate",
+          detail2: `${(stats.tera_battle_rate * 100).toFixed(0)}% battles with Terastallization`,
+        },
+        {
+          label: "Hidden-set inference",
+          value: `${(stats.belief_ability_top1 * 100).toFixed(1)}%`,
+          detail1: `Ability top-1, ${(stats.belief_item_top1 * 100).toFixed(1)}% item top-1`,
+          detail2: `${(stats.belief_move_top4_recall * 100).toFixed(1)}% move top-4, ${(stats.belief_tera_top1 * 100).toFixed(1)}% Tera`,
+        },
+      ]
+    : [
+        {
+          label: "Decision latency",
+          value: `${stats.median_latency_ms.toFixed(1)} ms`,
+          detail1: `Median latency, p95 ${stats.p95_latency_ms.toFixed(1)} ms`,
+          detail2: `${stats.fallbacks.toLocaleString()} illegal-action fallbacks`,
+        },
+        {
+          label: "Tactical play",
+          value: `${(stats.non_forced_switch_rate * 100).toFixed(1)}%`,
+          detail1: "Non-forced switch rate",
+          detail2: `${(stats.tera_battle_rate * 100).toFixed(0)}% battles with Terastallization`,
+        },
+        {
+          label: "Hidden-set inference",
+          value: `${(stats.belief_ability_top1 * 100).toFixed(1)}%`,
+          detail1: `Ability top-1, ${(stats.belief_item_top1 * 100).toFixed(1)}% item top-1`,
+          detail2: `${(stats.belief_move_top4_recall * 100).toFixed(1)}% move top-4, ${(stats.belief_tera_top1 * 100).toFixed(1)}% Tera`,
+        },
+        {
+          label: "Value calibration",
+          value: `${(stats.val_value_accuracy * 100).toFixed(1)}%`,
+          detail1: `Critic accuracy, ${stats.val_value_brier.toFixed(3)} Brier`,
+          detail2: `${(stats.val_action_accuracy * 100).toFixed(1)}% action, ${(stats.val_preview_top1 * 100).toFixed(1)}% lead`,
+        },
+      ];
 
   const svgW = 820;
   const winBarW = svgW * stats.win_rate * easedBar;
@@ -141,8 +170,8 @@ export const StatsOutro: React.FC<{
               color: COLORS.textMuted,
             }}
           >
-            {stats.games_played.toLocaleString()}-game held-out evaluation ·{" "}
-            {stats.fallbacks.toLocaleString()} fallbacks
+            {stats.header_detail ??
+              `${stats.games_played.toLocaleString()}-game held-out evaluation · ${stats.fallbacks.toLocaleString()} fallbacks`}
           </div>
         </div>
       </div>
@@ -191,8 +220,8 @@ export const StatsOutro: React.FC<{
                 color: COLORS.textSecondary,
               }}
             >
-              Win rate across {stats.games_played.toLocaleString()} held-out
-              games
+              {stats.games_caption ??
+                `Win rate across ${stats.games_played.toLocaleString()} held-out games`}
             </div>
           </div>
 
@@ -456,12 +485,12 @@ export const StatsOutro: React.FC<{
         }}
       >
         <span>
-          Pokémon Gen 9 OU · 4 spatial entity layers and 6 RoPE temporal memory
-          layers
+          {stats.footer_left ??
+            "Pokémon Gen 9 OU · 4 spatial entity layers and 6 RoPE temporal memory layers"}
         </span>
         <span style={{ ...TABULAR, color: COLORS.textSecondary }}>
-          {(stats.training_trajectories / 1e3).toFixed(1)}k training
-          trajectories · Pure neural inference (zero LLM)
+          {stats.footer_right ??
+            `${(stats.training_trajectories / 1e3).toFixed(1)}k training trajectories · Pure neural inference (zero LLM)`}
         </span>
       </div>
     </div>

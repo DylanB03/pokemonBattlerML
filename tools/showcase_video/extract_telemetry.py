@@ -351,6 +351,10 @@ PRETTY_COMMON_NAMES: dict[str, str] = {
     "mortalspin": "Mortal Spin",
     "populationbomb": "Population Bomb",
     "tidyup": "Tidy Up",
+    "bravebird": "Brave Bird",
+    "deoxysspeed": "Deoxys-Speed",
+    "deoxysdefense": "Deoxys-Defense",
+    "deoxysattack": "Deoxys-Attack",
 }
 
 
@@ -985,9 +989,23 @@ def extract_battle_telemetry(
             "tone": "rose",
         }
     for ts in tera_steps[:1]:
-        callouts[ts["step_index"]] = {
-            "badge": "TERA BREAKTHROUGH",
-            "text": f"{ts['player_active']} commits {ts['chosen_label']} · Win prob surges to {ts['v_win_prob']*100:.0f}%",
+        if ts["step_index"] == 0:
+            callouts[ts["step_index"]] = {
+                "badge": "TURN 1 TERA",
+                "text": f"{ts['player_active']} opens with {ts['chosen_label']} · {ts['v_win_prob']*100:.0f}% win estimate",
+                "tone": "cyan",
+            }
+        else:
+            callouts[ts["step_index"]] = {
+                "badge": "TERA BREAKTHROUGH",
+                "text": f"{ts['player_active']} commits {ts['chosen_label']} · Win prob surges to {ts['v_win_prob']*100:.0f}%",
+                "tone": "cyan",
+            }
+    if steps_out and steps_out[-1]["v_win_prob"] >= 0.94 and steps_out[-1]["step_index"] not in callouts:
+        last = steps_out[-1]
+        callouts[last["step_index"]] = {
+            "badge": "WINCON LOCKED",
+            "text": f"{last['player_active']} closes with {last['chosen_label']} · {last['v_win_prob']*100:.0f}% win estimate",
             "tone": "cyan",
         }
     for idx, c in callouts.items():

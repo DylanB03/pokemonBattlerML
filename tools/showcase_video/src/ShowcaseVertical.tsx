@@ -96,7 +96,10 @@ const BattleCockpitVertical: React.FC<{
             color: COLORS.textMuted,
           }}
         >
-          {sync.speed_factor.toFixed(0)}× · {telemetry.battle_id}
+          {sync.speed_factor < 10
+            ? `${sync.speed_factor.toFixed(1)}×`
+            : `${sync.speed_factor.toFixed(0)}×`}{" "}
+          · {telemetry.battle_id}
         </div>
       </div>
 
@@ -220,6 +223,7 @@ export const ShowcaseVertical: React.FC<ShowcaseProps> = ({
         <IntroHook
           telemetry={telemetry}
           speedFactor={sync.speed_factor}
+          stats={stats}
           vertical={true}
         />
       </Sequence>

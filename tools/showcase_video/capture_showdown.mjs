@@ -24,6 +24,8 @@ function parseArgs(argv) {
     outDir: path.join(__dirname, "public/media"),
     syncOut: path.join(__dirname, "public/data/sync_manifest.json"),
     playerName: "PBPolicy",
+    playerLabel: "",
+    opponentLabel: "",
     targetBattleSeconds: 14.5,
     chromePath:
       "/home/dylan/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome",
@@ -45,6 +47,12 @@ function parseArgs(argv) {
       i++;
     } else if (k === "--player-name") {
       args.playerName = v;
+      i++;
+    } else if (k === "--player-label") {
+      args.playerLabel = v;
+      i++;
+    } else if (k === "--opponent-label") {
+      args.opponentLabel = v;
       i++;
     } else if (k === "--target-battle-seconds") {
       args.targetBattleSeconds = Number(v);
@@ -94,11 +102,48 @@ function extractBattleLog(html) {
 }
 
 function detectPlayerSide(battleLog, playerName) {
-  const reP1 = new RegExp(`^\\|player\\|p1\\|${playerName}\\|`, "m");
-  const reP2 = new RegExp(`^\\|player\\|p2\\|${playerName}\\|`, "m");
+  const escaped = playerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const reP1 = new RegExp(`^\\|player\\|p1\\|${escaped}\\|`, "mi");
+  const reP2 = new RegExp(`^\\|player\\|p2\\|${escaped}\\|`, "mi");
   if (reP2.test(battleLog)) return "p2";
   if (reP1.test(battleLog)) return "p1";
   return "p1";
+}
+
+function sanitizeBattleLog(battleLog, playerSide, playerLabel, opponentLabel) {
+  if (!playerLabel && !opponentLabel) return battleLog;
+  const oppSide = playerSide === "p1" ? "p2" : "p1";
+  const pMatch = battleLog.match(new RegExp(`^\\|player\\|${playerSide}\\|([^|\\n]+)\\|`, "m"));
+  const oMatch = battleLog.match(new RegExp(`^\\|player\\|${oppSide}\\|([^|\\n]+)\\|`, "m"));
+  const origPlayer = pMatch ? pMatch[1] : "";
+  const origOpp = oMatch ? oMatch[1] : "";
+  const nextPlayer = playerLabel || origPlayer;
+  const nextOpp = opponentLabel || origOpp;
+
+  return battleLog
+    .split("\n")
+    .filter((line) => !line.startsWith("|c|") && !line.startsWith("|c:|") && !line.startsWith("|raw|"))
+    .map((line) => {
+      if (line.startsWith(`|player|${playerSide}|`) && origPlayer) {
+        return line.replace(`|player|${playerSide}|${origPlayer}|`, `|player|${playerSide}|${nextPlayer}|`);
+      }
+      if (line.startsWith(`|player|${oppSide}|`) && origOpp) {
+        return line.replace(`|player|${oppSide}|${origOpp}|`, `|player|${oppSide}|${nextOpp}|`);
+      }
+      if (line.startsWith("|win|")) {
+        const winner = line.slice(5).trim();
+        if (origPlayer && winner.toLowerCase() === origPlayer.toLowerCase()) return `|win|${nextPlayer}`;
+        if (origOpp && winner.toLowerCase() === origOpp.toLowerCase()) return `|win|${nextOpp}`;
+      }
+      if ((line.startsWith("|j|") || line.startsWith("|l|")) && (origPlayer || origOpp)) {
+        let out = line;
+        if (origPlayer) out = out.split(origPlayer).join(nextPlayer);
+        if (origOpp) out = out.split(origOpp).join(nextOpp);
+        return out;
+      }
+      return line;
+    })
+    .join("\n");
 }
 
 function buildCleanReplayHtml(battleLog) {
@@ -241,8 +286,15 @@ async function main() {
   const ffmpegPath = findFfmpeg();
   const replayHtml = fs.readFileSync(args.replay, "utf-8");
   const telemetry = JSON.parse(fs.readFileSync(args.telemetry, "utf-8"));
-  const battleLog = extractBattleLog(replayHtml);
-  const playerSide = detectPlayerSide(battleLog, args.playerName);
+  const rawBattleLog = extractBattleLog(replayHtml);
+  const playerSide = detectPlayerSide(rawBattleLog, args.playerName);
+  const battleLog = sanitizeBattleLog(
+    rawBattleLog,
+    playerSide,
+    args.playerLabel,
+    args.opponentLabel
+  );
+  const effectivePlayerName = args.playerLabel || args.playerName;
   const cleanHtml = buildCleanReplayHtml(battleLog);
 
   fs.mkdirSync(args.outDir, { recursive: true });
@@ -373,7 +425,7 @@ async function main() {
           }
         }
       }, 40);
-    }, args.playerName);
+    }, effectivePlayerName);
 
     // Start CDP screencast right before pressing Play
     const cdp = await context.newCDPSession(page);

@@ -156,4 +156,16 @@ export interface StatsData {
   belief_tera_top1: number;
   parameter_count: number;
   zero_llm: boolean;
+  match_subtitle?: string;
+  games_caption?: string;
+  header_detail?: string;
+  footer_left?: string;
+  footer_right?: string;
+  elo_summary?: {
+    start: number;
+    end: number;
+    peak: number;
+    mean: number;
+    peak_opponent: number;
+  };
 }

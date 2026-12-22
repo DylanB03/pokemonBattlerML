@@ -1,7 +1,11 @@
 import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
-import type { TelemetryData } from "../types";
+import type { StatsData, TelemetryData } from "../types";
 import { COLORS, FONTS, TABULAR } from "./NeuralCockpit";
+
+function formatSpeed(speedFactor: number): string {
+  return speedFactor < 10 ? `${speedFactor.toFixed(1)}×` : `${speedFactor.toFixed(0)}×`;
+}
 
 /**
  * Clean 1.5s Vercel-style editorial title card on solid #FAFAFA.
@@ -10,8 +14,9 @@ import { COLORS, FONTS, TABULAR } from "./NeuralCockpit";
 export const IntroHook: React.FC<{
   telemetry: TelemetryData;
   speedFactor: number;
+  stats?: StatsData;
   vertical?: boolean;
-}> = ({ telemetry, speedFactor, vertical = false }) => {
+}> = ({ telemetry, speedFactor, stats, vertical = false }) => {
   const frame = useCurrentFrame();
 
   const rawEnter = interpolate(frame, [0, 16], [0, 1], {
@@ -102,11 +107,12 @@ export const IntroHook: React.FC<{
             letterSpacing: "-0.02em",
             lineHeight: 1.32,
             color: COLORS.textSecondary,
-            maxWidth: vertical ? 780 : 920,
+            maxWidth: vertical ? 780 : 960,
           }}
         >
-          Live Showdown replay at {speedFactor.toFixed(0)}× speed with real
-          layer activations and hidden-set inference.
+          {stats?.match_subtitle
+            ? stats.match_subtitle.replace("{speed}", formatSpeed(speedFactor))
+            : `Live Showdown replay at ${formatSpeed(speedFactor)} speed with real layer activations and hidden-set inference.`}
         </div>
       </div>
 
@@ -172,7 +178,7 @@ export const IntroHook: React.FC<{
             }}
           >
             {telemetry.max_turn} turns, {telemetry.num_steps} decisions at{" "}
-            {speedFactor.toFixed(0)}×
+            {formatSpeed(speedFactor)}
           </div>
         </div>
       </div>

@@ -197,7 +197,11 @@ const BattleCockpitLandscape: React.FC<{
             color: COLORS.textMuted,
           }}
         >
-          <span>{sync.speed_factor.toFixed(0)}×</span>
+          <span>
+            {sync.speed_factor < 10
+              ? `${sync.speed_factor.toFixed(1)}×`
+              : `${sync.speed_factor.toFixed(0)}×`}
+          </span>
           <span style={{ color: COLORS.borderStrong }}>·</span>
           <span>{telemetry.battle_id}</span>
         </div>
@@ -356,6 +360,7 @@ export const ShowcaseLandscape: React.FC<ShowcaseProps> = ({
         <IntroHook
           telemetry={telemetry}
           speedFactor={sync.speed_factor}
+          stats={stats}
           vertical={false}
         />
       </Sequence>
